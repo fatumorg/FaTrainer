@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b24
+
+Lobby Update
+
+- New: Refill health in the Lobby. It heals the player you picked to full, through the same message the game uses when you heal a teammate with a medkit.
+- New: Explode in the Lobby. It hits the player you picked with the damage of a grenade that nobody survives. There is no visible blast: the game shows explosions only on the screen of the player who starts them.
+- This is a beta build. These changes were checked by the self test and against the game's files, not yet in a match. Please report what the other player sees.
+
 ## 3.0 b23
 
 Lobby Update
