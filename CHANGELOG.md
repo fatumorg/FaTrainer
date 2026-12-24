@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0 b23
+
+Lobby Update
+
+- New: Unevadeable tackles on the Night Hunter page. A survivor who dodges your tackle is tackled again at once.
+- New: Lock on Evade tackles now works. The tackle never lands on you.
+- Evade tackles with Dodge now uses the game's own dodge when the tackle catches you, whichever way you look. The sidestep before the tackle is still there.
+- Undropkickable, No death from above and Lock now also tell the attacker's game that you dodged, so the attack should break off on the attacker's screen too.
+- Fixed: the tackle counted as a pounce, in the lobby warnings and for Lock on Evade pounces.
+- This is a beta build. These changes were checked by the self test and against the game's files, not yet in a match. Please report what the other player sees.
+
 ## 3.0 b22
 
 Lobby Update
