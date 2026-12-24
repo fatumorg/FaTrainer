@@ -1101,6 +1101,7 @@ int main(int argc, char** argv) {
     }
     CHECK(cheats::vt_throw_controller && cheats::melee_reach_fn == game::g.base + 0xdbec70 && cheats::survivor_raise_check == game::g.base + 0x4ae135);
     pvp::locate(game::g.base);
+    lobby::locate(game::g.base);
     CHECK(pvp::spike_start_fn == game::g.base + 0xd86ce0 && pvp::spike_controller == 0xce0);
     CHECK(pvp::spike_search_fn == game::g.base + 0xd860c0 && !memcmp((const void*)pvp::spike_search_fn, pvp::SPIKE_SEARCH_PROLOGUE, sizeof pvp::SPIKE_SEARCH_PROLOGUE));
     CHECK(pvp::slowmo_pick_fn == game::g.base + 0xbcc8b0 && !memcmp((const void*)pvp::slowmo_pick_fn, pvp::SLOWMO_PICK_PROLOGUE, sizeof pvp::SLOWMO_PICK_PROLOGUE));
@@ -1207,6 +1208,10 @@ int main(int argc, char** argv) {
         CHECK(pvp::grab_start_fn == game::g.base + 0xd67a90);
         CHECK((uintptr_t)pvp::hit == game::g.base + 0xba9590 && (uintptr_t)pvp::no_item == game::g.base + 0x1ba818c);
         CHECK(!pvp::refill(0) && !pvp::explode(0x1234));
+        CHECK((uintptr_t)lobby::can_change_fn == game::g.base + 0x91e1a0 && lobby::vt_settings == game::g.base + 0x14b8b30);
+        lobby::Session session;
+        CHECK(!lobby::read_session(session) && !lobby::write_setting(lobby::VISIBILITY, 4) && !lobby::can_change);
+        CHECK(lobby::valid_setting(lobby::PLAYERS, lobby::COOPS) && !lobby::valid_setting(lobby::PLAYERS, 0) && !lobby::valid_setting(lobby::DIFFICULTY, 1) && !lobby::valid_setting(lobby::VISIBILITY, 5));
         announce::Peer peer;
         CHECK(announce::encode("3.0 b4", "Fatum") == "FTR1|3.0 b4|Fatum");
         CHECK(announce::decode("FTR1|3.0 b4|Fatum", peer) && peer.version == "3.0 b4" && peer.edition == "Fatum");

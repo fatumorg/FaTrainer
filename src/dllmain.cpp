@@ -795,6 +795,7 @@ static void main_thread() {
     logf("kick filter hook: %s", cheats::install_grab_filter_hook() ? "ok" : "not found");
     logf("melee reach hook: %s", cheats::install_melee_reach_hook() ? "ok" : "not found");
     pvp::locate((uintptr_t)gamedll);
+    lobby::locate((uintptr_t)gamedll);
     bool spikes_hooked = pvp::install();
     auto hook_state = [](bool hooked, uintptr_t fn) { return hooked ? "hooked" : fn ? "unexpected code" : "not found"; };
     logf("pvp hooks: %s (spike start %s, spike search %s, slow motion %s, grabs %s, knock-backs %s)", spikes_hooked ? "ok" : "incomplete",

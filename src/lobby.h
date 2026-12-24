@@ -28,9 +28,6 @@ struct Row {
     std::vector<detect::Finding> findings;
 };
 
-// The engine's lobby, the object behind IGame::LobbyIsNetworkIdValid (mov rax, [global]): the other clients at +630
-// (0x130 bytes each, count +638) with the EOS product user id as text at +4 and the profile name at +50 (engine
-// 18023c840, 18023cb10); your own profile name at +3a0.
 const int CLIENTS = 0x630, CLIENT_COUNT = 0x638, CLIENT_SIZE = 0x130, CLIENT_USER_ID = 4, CLIENT_NAME = 0x50, OWN_NAME = 0x3a0;
 const uint32_t CLIENTS_MAX = 32, NAME_MAX = 64;
 const int USER_ID_LENGTH = 32;
@@ -44,7 +41,6 @@ inline uintptr_t engine_lobby() {
     return global ? game::rdv<uintptr_t>(global) : 0;
 }
 
-// A ttl::string_base<wchar_t> (text, size, capacity) as UTF-8.
 inline std::string wide_text_at(uintptr_t at) {
     uintptr_t text = game::rdv<uintptr_t>(at);
     uint32_t size = game::rdv<uint32_t>(at + 8);
@@ -72,8 +68,6 @@ inline std::string name_of_user(const std::string& id) {
 
 inline std::string member_name(const announce::Member& m) { return m.you ? own_name() : name_of_user(m.id); }
 
-// Which field of a LogicalPlayer names its player, learned from yours: a wide string with your profile name, or your
-// EOS user id as text. NO_FIELD after a search without a hit, searched again every RETRY_MS.
 const int UNKNOWN_FIELD = -1, NO_FIELD = -2, PLAYER_FIELDS_SPAN = 0x1000;
 inline std::atomic<int> name_field{UNKNOWN_FIELD}, id_field{UNKNOWN_FIELD};
 
@@ -110,8 +104,6 @@ inline std::string body_name(uintptr_t p) {
     return id_field >= 0 && game::rd(lp + id_field, id, USER_ID_LENGTH) ? name_of_user(id) : "";
 }
 
-// ponytail: EOS members carry no in-game player, so rows get the badge only when every other member runs the same
-// FaTrainer; mixed sessions show it on the session card alone. Per-row needs an EOS user to player mapping.
 inline bool everyone_runs(const std::vector<announce::Member>& members, announce::Peer& shared) {
     bool any = false;
     for (auto& m : members) {
@@ -156,6 +148,64 @@ inline std::vector<Row> rows() {
         out.push_back(r);
     }
     return out;
+}
+
+const int SETTINGS = 0x7d58, SAVED_STATE = 0x50, SAVED_SETTINGS = 0xe0, SAVED_FLAGS = 0xc, SAVED_CHANGED = 2;
+const int VISIBILITY = 0x10, DIFFICULTY = 0x1c, PLAYERS = 0x20, INVASION = 0x28, FREQUENCY = 0x2c;
+const int MARK_CHANGED_SLOT = 3, SETTING_CHANGED_SLOT = 0x7d0 / 8, UPDATE_LOBBY_SLOT = 0x9d0 / 8;
+const int NO_COOPS = 2, COOPS = 3;
+const char* const CAN_CHANGE_CODE = "48 83 EC 28 48 8B 0D ? ? ? ? 48 8B 81 40 05 00 00 48 85 C0 75 07 B0 01";
+inline uintptr_t vt_settings = 0;
+inline bool(__fastcall* can_change_fn)() = nullptr;
+inline std::atomic<bool> can_change{false};
+
+struct Session { int visibility, difficulty, players, invasion, frequency; };
+
+inline void locate(uintptr_t base) {
+    vt_settings = game::find_vtable(base, "LobbySettings");
+    if (auto hits = game::find_code(base, CAN_CHANGE_CODE, 2); hits.size() == 1) can_change_fn = (bool(__fastcall*)())hits[0];
+}
+
+inline bool valid_setting(int field, int value) {
+    switch (field) {
+    case VISIBILITY: return value >= 0 && value <= 4;
+    case PLAYERS: return value == NO_COOPS || value == COOPS;
+    case INVASION: return value >= 0 && value <= 2;
+    case FREQUENCY: return value >= 0 && value <= 10;
+    default: return false;
+    }
+}
+
+inline bool are_settings(uintptr_t at) { return at && vt_settings && game::rdv<uintptr_t>(at) == vt_settings; }
+
+inline bool read_session(Session& s) {
+    uintptr_t session = cheats::game_profile(), at = session ? session + SETTINGS : 0;
+    if (!are_settings(at)) return false;
+    auto field = [at](int offset) { return game::rdv<int>(at + offset, -1); };
+    s = {field(VISIBILITY), field(DIFFICULTY), field(PLAYERS), field(INVASION), field(FREQUENCY)};
+    return true;
+}
+
+inline void refresh_can_change() {
+    Session s;
+    can_change = can_change_fn && read_session(s) && can_change_fn();
+}
+
+inline bool write_setting(int field, int value) {
+    refresh_can_change();
+    if (!can_change || !valid_setting(field, value)) return false;
+    uintptr_t session = cheats::game_profile(), saved = game::rdv<uintptr_t>(game::rdv<uintptr_t>(cheats::profile_root) + SAVED_STATE);
+    auto call = [](uintptr_t object, int slot) { ((void(__fastcall*)(uintptr_t))(*(uintptr_t**)object)[slot])(object); };
+    if (saved && are_settings(saved + SAVED_SETTINGS)) *(uint8_t*)(saved + SAVED_FLAGS) |= SAVED_CHANGED;
+    for (uintptr_t at : {session + SETTINGS, saved ? saved + SAVED_SETTINGS : 0}) {
+        if (!are_settings(at) || *(int*)(at + field) == value) continue;
+        ((void(__fastcall*)(uintptr_t, bool))(*(uintptr_t**)at)[MARK_CHANGED_SLOT])(at, true);
+        *(int*)(at + field) = value;
+        if (field != VISIBILITY) call(session, SETTING_CHANGED_SLOT);
+    }
+    call(session, UPDATE_LOBBY_SLOT);
+    cheats::logf_hook("lobby: session setting +%x set to %d", field, value);
+    return true;
 }
 
 }

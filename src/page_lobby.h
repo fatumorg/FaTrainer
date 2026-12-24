@@ -145,6 +145,44 @@ inline void session_members_card() {
     end_card();
 }
 
+inline void session_setting(const char* id, const char* text, const char* hint, int field, int current, const std::vector<Choice>& options) {
+    std::string value = std::to_string(current);
+    if (!choice_row(id, text, hint, value, options)) return;
+    int wanted = atoi(value.c_str());
+    std::string name = text;
+    on_game_thread([field, wanted, name] { toast(lobby::write_setting(field, wanted) ? name + " changed" : "Only the host can change " + name); });
+}
+
+inline void session_settings_card() {
+    lobby::Session s;
+    if (!lobby::read_session(s)) return;
+    const float ASK_EVERY = 1;
+    static float asked = -ASK_EVERY;
+    if (now() - asked >= ASK_EVERY) asked = now(), on_game_thread(lobby::refresh_can_change);
+    static const std::vector<Choice> visibility{{"0", "Single Player"}, {"1", "LAN"}, {"2", "Private"}, {"3", "Friends Only"}, {"4", "Public"}},
+        coops{{"3", "Allowed"}, {"2", "Not allowed"}}, invasion{{"0", "Never"}, {"1", "At night"}, {"2", "Anytime"}},
+        difficulty{{"0", "Very Easy"}, {"1", "Story Mode"}, {"2", "Normal"}, {"3", "Hard"}, {"4", "Nightmare"}};
+    static const std::vector<Choice> frequency = [] {
+        std::vector<Choice> out{{"0", "Unlimited"}, {"1", "Every night"}};
+        for (int n = 2; n <= 10; n++) out.push_back({std::to_string(n), "Every " + std::to_string(n) + " nights"});
+        return out;
+    }();
+    begin_card("lobby_settings", "SESSION SETTINGS");
+    bool locked = !lobby::can_change;
+    if (locked) note("Only the host can change these.");
+    ImGui::BeginDisabled(locked);
+    session_setting("visibility", "Game visibility", "Who can join your game", lobby::VISIBILITY, s.visibility, visibility);
+    session_setting("coops", "Human co-ops", "Whether survivors can join your game", lobby::PLAYERS, s.players, coops);
+    session_setting("invasion", "Zombie invasion", "When a Night Hunter can invade", lobby::INVASION, s.invasion, invasion);
+    session_setting("frequency", "Invasion frequency", "How often a Night Hunter can invade", lobby::FREQUENCY, s.frequency, frequency);
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled();
+    std::string level = std::to_string(s.difficulty);
+    choice_row("difficulty", "Difficulty", "The difficulty of this session", level, difficulty);
+    ImGui::EndDisabled();
+    end_card();
+}
+
 inline void lobby_page() {
     cheats::kill_tracking = true;
     session_members_card();
@@ -160,4 +198,5 @@ inline void lobby_page() {
         player_row(list[i]);
     }
     end_card();
+    session_settings_card();
 }
