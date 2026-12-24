@@ -1205,6 +1205,8 @@ int main(int argc, char** argv) {
         pvp::Loop instant;
         CHECK(pvp::loop_fire(instant, true, 5.0, 0.0f));
         CHECK(pvp::grab_start_fn == game::g.base + 0xd67a90);
+        CHECK((uintptr_t)pvp::hit == game::g.base + 0xba9590 && (uintptr_t)pvp::no_item == game::g.base + 0x1ba818c);
+        CHECK(!pvp::refill(0) && !pvp::explode(0x1234));
         announce::Peer peer;
         CHECK(announce::encode("3.0 b4", "Fatum") == "FTR1|3.0 b4|Fatum");
         CHECK(announce::decode("FTR1|3.0 b4|Fatum", peer) && peer.version == "3.0 b4" && peer.edition == "Fatum");

@@ -112,6 +112,15 @@ inline uintptr_t grab_apply_fn = 0, knock_apply_fn = 0, grab_start_fn = 0, dodge
 inline GrabBreakFn grab_break = nullptr;
 inline SendNowFn send_now = nullptr;
 inline bool breaks_hooked = false;
+
+const char* const HEAL_HIT_CODE = "48 8D 05 ? ? ? ? 48 89 44 24 48 0F 28 D6 C7 44 24 40 FF FF FF FF 48 8D 05 ? ? ? ? C7 44 24 38 FF FF FF FF "
+                                  "48 8B D3 48 89 44 24 30 48 89 44 24 28 48 89 7C 24 20 E8 ? ? ? ?";
+const int HEAL_HIT_CALL = 56, HIT_SOURCE = 0x28, HIT_PLAIN = -1, HIT_EXPLOSION = 3;
+const float EXPLODE_DAMAGE = 100000, EXPLODE_FORCE = 10;
+using HitFn = void(__fastcall*)(uintptr_t from, uintptr_t target, float damage, float force, uintptr_t source, const cheats::Vec3* at,
+                                const cheats::Vec3* direction, int element, int type, const uint32_t* item, float, float, float, int flags);
+inline HitFn hit = nullptr;
+inline const uint32_t* no_item = nullptr;
 inline GrabApplyFn grab_apply_original = nullptr;
 inline KnockApplyFn knock_apply_original = nullptr;
 
@@ -125,6 +134,8 @@ inline void locate(uintptr_t base) {
     if (auto grab = game::find_code(base, GRAB_APPLY_CODE, 2); grab.size() == 1) grab_apply_fn = grab[0];
     if (auto knock = game::find_code(base, KNOCK_APPLY_CODE, 2); knock.size() == 1) knock_apply_fn = knock[0];
     if (auto start = game::find_code(base, GRAB_START_CODE, 2); start.size() == 1) grab_start_fn = start[0];
+    if (auto heal = game::find_code(base, HEAL_HIT_CODE, 2); heal.size() == 1)
+        no_item = (const uint32_t*)game::rip_target(heal[0], 3, 7), hit = (HitFn)game::rip_target(heal[0] + HEAL_HIT_CALL, 1, 5);
     auto dodge = game::find_code(base, DODGE_BREAK_CALL, 2), flag = game::find_code(base, FLAG_BREAK_CALL, 2);
     if (dodge.size() != 1 || flag.size() != 1) return;
     dodge_break_call = dodge[0] + DODGE_BREAK_AT, flag_break_call = flag[0] + FLAG_BREAK_AT;
@@ -501,6 +512,19 @@ inline bool impale(uintptr_t target) {
                       cheats::distance(cheats::player_position(), [&] { cheats::Vec3 p{}; cheats::position_of(target + game::g.player_control, &p); return p; }()));
     return true;
 }
+
+inline bool strike(uintptr_t target, float damage, float force, int type) {
+    uintptr_t me = cheats::local_player();
+    if (!hit || !me || !target || target == me || !cheats::alive(target) || !std::isfinite(damage) || !(cheats::health_of(target) > 0)) return false;
+    cheats::Vec3 at{}, up{0, type == HIT_EXPLOSION ? 1.0f : 0.0f, 0};
+    if (type == HIT_EXPLOSION) cheats::position_of(target + game::g.player_control, &at);
+    hit(me, target, damage, force, me + HIT_SOURCE, &at, &up, -1, type, no_item, 0, 0, 0, 0);
+    cheats::logf_hook("lobby: hit of type %d with %.0f damage sent to another player", type, damage);
+    return true;
+}
+
+inline bool refill(uintptr_t target) { return strike(target, -cheats::max_health_of(target), 0, HIT_PLAIN); }
+inline bool explode(uintptr_t target) { return strike(target, EXPLODE_DAMAGE, EXPLODE_FORCE, HIT_EXPLOSION); }
 
 inline int kill_once() {
     int started = 0;

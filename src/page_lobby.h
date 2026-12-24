@@ -3,7 +3,6 @@
 inline uintptr_t g_lobby_pick = 0;
 const ImU32 HUNTER_RED = IM_COL32(235, 87, 87, 255);
 
-// The first letter of a name, upper case when it is ASCII.
 inline std::string initial(const std::string& name) {
     if (name.empty()) return "?";
     unsigned int cp;
@@ -21,7 +20,6 @@ inline void avatar(ImDrawList* dl, ImVec2 c, float r, const std::string& name, I
     dl->AddText(f_strong, fs, {c.x - w / 2, c.y - fs / 2}, C(color), ch.c_str());
 }
 
-// A small rounded tag; returns its width.
 inline float tag(ImDrawList* dl, ImVec2 at, const char* text, ImU32 color) {
     float fs = font_size(f_label), w = f_label->CalcTextSizeA(fs, FLT_MAX, 0, text).x + S(12), h = fs + S(6);
     dl->AddRectFilled(at, {at.x + w, at.y + h}, C(color, 0.14f), h / 2);
@@ -31,7 +29,6 @@ inline float tag(ImDrawList* dl, ImVec2 at, const char* text, ImU32 color) {
 
 inline float tag_height() { return font_size(f_label) + S(6); }
 
-// The name with its tags after it, drawn from at; tags are (text, color) pairs.
 inline void name_line(ImDrawList* dl, ImVec2 at, const std::string& name, const std::vector<std::pair<std::string, ImU32>>& tags) {
     float fs = font_size(f_strong);
     dl->AddText(f_strong, fs, at, C(T.text), name.c_str());
@@ -49,6 +46,18 @@ inline void lobby_actions(const lobby::Row& r) {
         toast("Killing " + r.who.name);
     }
     same_line_if_room(w, S(8));
+    if (accent_button("Explode", {w, S(34)})) {
+        uintptr_t p = r.who.p;
+        on_game_thread([p] { pvp::explode(p); });
+        toast("Exploding " + r.who.name);
+    }
+    same_line_if_room(w, S(8));
+    if (ImGui::Button("Refill health", {w, S(34)})) {
+        uintptr_t p = r.who.p;
+        on_game_thread([p] { pvp::refill(p); });
+        toast("Refilling " + r.who.name);
+    }
+    same_line_if_room(w, S(8));
     if (ImGui::Button("Go to", {w, S(34)})) {
         cheats::Vec3 at{};
         uintptr_t p = r.who.p;
@@ -59,7 +68,7 @@ inline void lobby_actions(const lobby::Row& r) {
     same_line_if_room(w, S(8));
     bool picked = pvp::picked == r.who.p;
     if (ImGui::Button(picked ? "Picked for Auto-Kill" : "Pick for Auto-Kill", {w, S(34)})) pvp::picked = picked ? 0 : r.who.p;
-    note("Kill impales the player where they stand. Unspikeable on their side stops it.");
+    note("Kill impales the player where they stand. Unspikeable on their side stops it. Explode hits them like a grenade, with no visible blast.");
     ImGui::Unindent(S(52));
     ImGui::Dummy({0, S(4)});
 }
