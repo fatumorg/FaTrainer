@@ -15,8 +15,6 @@
 
 namespace game {
 
-// Every read and write of game memory goes through this copy: a fault inside it (a freed object, or a page the
-// game guards, which IsBadReadPtr does not catch under Wine) just makes the copy fail.
 extern "C" {
 int fatrainer_copy(void* to, const void* from, size_t bytes);
 void fatrainer_copy_fault();
@@ -105,7 +103,6 @@ inline uintptr_t detour(uintptr_t fn, const uint8_t* expected, size_t prologue, 
     return (uintptr_t)trampoline;
 }
 
-// Points a call instruction (E8 rel32) at hook through a jump stub allocated within its reach; returns the old target.
 inline uintptr_t redirect_call(uintptr_t call, const void* hook) {
     if (!call || *(const uint8_t*)call != 0xE8) return 0;
     uintptr_t target = call + 5 + *(const int32_t*)(call + 1);
@@ -391,7 +388,6 @@ inline bool in_image(uintptr_t p) {
     return p >= base && p < end;
 }
 
-// Only descriptor classes seen in the item manager: a freed descriptor reused by another object would take writes past its end.
 inline bool desc_alive(uintptr_t desc) {
     return desc && g.desc_vts.count(rdv<uintptr_t>(desc)) && str_at(rdv<uintptr_t>(desc + g.desc_name));
 }
@@ -582,7 +578,6 @@ inline void reapply_stats() {
         if (get_stat(key.first, key.second) != v) write_stat(key.first, key.second, v);
 }
 
-// Level loads free and reallocate descriptors. Forget edits on any that moved or now hold another item.
 inline void forget_moved_descs(const std::map<std::string, uintptr_t>& fresh) {
     std::map<uintptr_t, std::string> was, now;
     for (auto& [id, d] : g.descs) was[d] = id;
@@ -712,8 +707,6 @@ inline bool resolve_classes(uintptr_t base) {
     return ok;
 }
 
-// A player's own inventories: PlayerDI+0x938 holds 5 InventoryContainerDI, each with up to 10 inventories (money too).
-// The heap scan also finds freed inventories that still carry their vtable; their items are freed memory.
 const int PLAYER_CONTAINERS = 0x938, CONTAINER_COUNT = 5, CONTAINER_INVENTORIES = 0x40, CONTAINER_SLOTS = 10;
 
 inline std::set<uintptr_t> owned_inventories(const std::vector<uintptr_t>& players) {

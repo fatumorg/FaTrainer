@@ -421,8 +421,6 @@ inline bool in_image_memory(uintptr_t p) {
     return p && VirtualQuery((const void*)p, &m, sizeof m) && m.Type == MEM_IMAGE;
 }
 
-// The engine object's vtable must belong to a CUIElement: an image address is not enough, a stale HUD screen pointed
-// into gamedll's data and GetChildrenCount called through it.
 inline std::unordered_map<uintptr_t, bool> engine_ui_vtables;
 
 inline bool engine_ui_vtable(uintptr_t vtable) {
@@ -434,7 +432,6 @@ inline bool engine_ui_vtable(uintptr_t vtable) {
     return engine_ui_vtables[vtable] = ui;
 }
 
-// A freed element keeps a pointer to a freed engine object, whose vtable is garbage: GetChildrenCount would call through it.
 inline bool ui_alive(uintptr_t element) {
     uintptr_t engine = element ? rdv<uintptr_t>(element + UI_ENGINE_OBJECT) : 0;
     return element && in_image_memory(ui.vtable_of(element)) && (!engine || engine_ui_vtable(rdv<uintptr_t>(engine)));
@@ -885,7 +882,6 @@ struct TtlText { char* text; uint32_t size, capacity; };
 inline void texts_log_off(const char*, ...) {}
 inline void (*texts_log)(const char*, ...) = texts_log_off;
 inline void(__fastcall* set_raw_text)(uintptr_t wrapper, const TtlText* text) = nullptr;
-// CUIText and the engine classes built on it: the main menu buttons are CUITextPresenter.
 inline std::vector<uintptr_t> engine_text_vtables;
 const int TEXT_RAW = 0x3d8;
 
@@ -1049,8 +1045,6 @@ inline bool starts_with(const std::string& s, std::initializer_list<const char*>
     return false;
 }
 
-// Conversation lines: Player_Contact_15DLG01, Tolga_Twins04_END13, Toygar_TowerHub_Chapter00_01ONC01.
-// A mixed-case Dlg is a menu dialog box (MenuMain_ExitDlgTitle).
 inline bool conversation_key(const std::string& key) {
     for (size_t at = key.find("DLG"); at != std::string::npos; at = key.find("DLG", at + 1))
         if (at + 3 < key.size() && isdigit((unsigned char)key[at + 3])) return true;
@@ -1484,9 +1478,6 @@ inline std::string kind_code(int kind, const std::map<std::string, std::string>&
 
 inline std::string kind_code(int kind) { return kind_code(kind, config::cfg.kind_languages, config::cfg.subtitle_language); }
 
-// The engine's text file loader (engine+634360, behind ITools::LoadTexts, every *_texts_all.bin) inserts each entry through
-// one call: movzx r8d, bpl / mov rdx, r13 / mov rcx, r12 / mov [r13+rax*2], r15w / call insert(key, text, overwrite).
-// Redirected, it puts each kind's language in while the game loads, so menus and button sizes are built from it.
 const char TEXT_INSERT_CALL[] = "44 0F B6 C5 49 8B D5 49 8B CC 66 45 89 7C 45 00 E8";
 const int TEXT_INSERT_CALL_AT = 16;
 using TextInsertFn = void(__fastcall*)(const char* key, const wchar_t* text, bool overwrite);
@@ -1499,7 +1490,6 @@ inline std::unordered_map<std::string, std::wstring> load_texts, load_originals;
 
 inline std::shared_ptr<const TextLibrary> library_now(const std::string& folder, const std::string& code);
 
-// Built once, at the first entry the engine loads after it settled on its language.
 inline void build_load_texts() {
     std::array<std::string, TEXT_KINDS> codes;
     std::map<std::string, std::shared_ptr<const TextLibrary>> libs;
@@ -1528,7 +1518,6 @@ inline void __fastcall text_insert_hook(const char* key, const wchar_t* text, bo
     text_insert_original(key, text, overwrite);
 }
 
-// The game's own text for a key the loader replaced; what the dictionary shows otherwise.
 inline std::wstring loaded_original(const std::string& key, const wchar_t* shown) {
     std::lock_guard<std::mutex> l(load_texts_mx);
     auto it = load_originals.find(key);

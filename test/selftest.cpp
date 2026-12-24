@@ -1104,7 +1104,6 @@ int main(int argc, char** argv) {
     CHECK(pvp::spike_search_fn == game::g.base + 0xd860c0 && !memcmp((const void*)pvp::spike_search_fn, pvp::SPIKE_SEARCH_PROLOGUE, sizeof pvp::SPIKE_SEARCH_PROLOGUE));
     CHECK(pvp::slowmo_pick_fn == game::g.base + 0xbcc8b0 && !memcmp((const void*)pvp::slowmo_pick_fn, pvp::SLOWMO_PICK_PROLOGUE, sizeof pvp::SLOWMO_PICK_PROLOGUE));
     {
-        // Spike range scales the throw, Spike angle adds turned throws nearest first, 180 degrees only once.
         auto close_to = [](cheats::Vec3 a, float x, float z) { return fabsf(a.x - x) < 1e-3f && fabsf(a.z - z) < 1e-3f; };
         auto t = pvp::spike_throws({0, 1, 2}, 0, 0);
         CHECK(t.size() == 1 && close_to(t[0], 0, 2) && t[0].y == 1);
@@ -1117,7 +1116,6 @@ int main(int argc, char** argv) {
     }
     CHECK(!memcmp((const void*)pvp::spike_start_fn, pvp::SPIKE_START_PROLOGUE, sizeof pvp::SPIKE_START_PROLOGUE));
     {
-        // Auto-Kill's spikes where the player stands pass every check SpikesHitController::Start makes.
         pvp::SpikeHit hit{};
         cheats::Vec3 at{10, 2, -3}, v{0, 5, 4};
         { std::lock_guard<std::mutex> l(pvp::kill_mx); pvp::kill_pending[0x1234] = cheats::now_seconds() + 10; }
@@ -1474,7 +1472,6 @@ int main(int argc, char** argv) {
         CHECK(value == 1.0f && std::isnan(v.original));
     }
     {
-        // Anti-AFK: the def's parser (vtable slot 1) stores the two forfeit times at +0x48 and +0x4c.
         CHECK(game::g.vt_mission_def && game::rdv<uintptr_t>(game::g.vt_mission_def + 8) == game::g.base + 0xd3490);
         alignas(16) static uintptr_t def[16] = {};
         def[0] = game::g.vt_mission_def, def[1] = 0xb;
@@ -1492,7 +1489,7 @@ int main(int argc, char** argv) {
         cheats::apply_anti_afk(true);
         cheats::apply_anti_afk(false);
         CHECK(f[cheats::MISSION_AFK_FORFEIT / 4] == 5 && cheats::forfeit_originals.empty());
-        def[1] = (uintptr_t)def;  // a block holding pointers, not a settings action
+        def[1] = (uintptr_t)def;
         cheats::apply_anti_afk(true);
         CHECK(f[cheats::MISSION_AFK_FORFEIT / 4] == 5);
         def[1] = 0xb, f[cheats::MISSION_AFK_FORFEIT / 4] = 6.6e-15f;

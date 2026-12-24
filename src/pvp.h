@@ -52,12 +52,6 @@ inline const char* event_name(Event e) {
     }
 }
 
-// Every PvP grab goes through PVPGrabController (player+0xc88) of the attacker: kind 1 and 2 are the hunter's pounce,
-// 3 the ground pound's knock-back, 4 the survivor's death from above, 5 the dropkick (DefensiveController).
-// The attacker's game decides the grab; every other game applies the copy it receives:
-//   0xd6b530 (attacker's controller, message) for grabs, the target at message+0x28;
-//   0xd6d8a0 (victim's controller, attacker, message) for knock-backs.
-// Both messages carry the grab id at +0x40 and the kind at +0x48.
 const char* const GRAB_APPLY_CODE = "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 83 B9 88 02 00 00 00 48 8B F2 48 8B F9 7C 07";
 const uint8_t GRAB_APPLY_PROLOGUE[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57};
 const char* const KNOCK_APPLY_CODE =
@@ -65,8 +59,6 @@ const char* const KNOCK_APPLY_CODE =
 const uint8_t KNOCK_APPLY_PROLOGUE[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
 const int GRAB_ID = 0x288, MSG_ID = 0x40, MSG_KIND = 0x48, MSG_TARGET = 0x28;
 
-// The attacker's own start of a grab (rva d67a90 in 1.55): (attacker's PVPGrabController, target player, kind). It
-// builds the message every game applies, so a grab started here plays out in every game like a real one.
 const char* const GRAB_START_CODE = "48 8B C4 55 48 8D 68 A8 48 81 EC 50 01 00 00 48 89 58 08 41 8B D8 48 89 70 10 48 8B F1 48 89 78 18 48 8D 4C 24 40 48 8B FA";
 const int KIND_POUNCE = 2, KIND_DROPKICK = 5;
 using GrabStartFn = void(__fastcall*)(uintptr_t controller, uintptr_t target, int kind);
@@ -81,29 +73,18 @@ inline Event grab_event(int kind) {
     }
 }
 
-// Every game starts the spike death of a player through one call in PVPGrabController (rva d68a30 in 1.55):
-//   mov r8d, edi / mov rdx, rbx / mov rcx, [player + SpikesHitController] / call SpikesHitController::Start
-// The knock-back's spike search runs in the attacker's game; this start runs in every game, the victim's too.
 const char* const SPIKE_START_CALL = "FF 50 20 44 8B C7 48 8B D3 48 8B 88 ? ? ? ? E8 ? ? ? ?";
 const int SPIKE_CONTROLLER_AT = 12, SPIKE_CALL_AT = 16;
 const uint8_t SPIKE_START_PROLOGUE[] = {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x50};
 const DWORD REFUSE_LOG_GAP = 5000, SEARCH_LOG_GAP = 1000;
 
-// The spike search (rva d860c0 in 1.55) runs in the attacker's game for every knock-back, ground pound and thrown
-// player: (result, owner, from, velocity, time window, gravity, player), true when it found a spike trap. It looks for
-// trap_spikes_a/b models within time window * speed + 2 m, ahead of the throw only, and flies the target onto the
-// trap at the throw's own speed.
 const char* const SPIKE_SEARCH_CODE = "48 8B C4 48 89 50 10 55 53 56 57 41 55 41 56 41 57 48 8D A8 D8 FE FF FF 48 81 EC F0 01 00 00 33 F6 C7 01 FF FF FF FF";
 const uint8_t SPIKE_SEARCH_PROLOGUE[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x50, 0x10, 0x55, 0x53, 0x56, 0x57, 0x41, 0x55, 0x41, 0x56};
 
-// The game's slow motion (ConcentrationModeManager) picks a mode per player through one function (rva bcc8b0 in 1.55).
-// Mode 7 is a PvP grab (pounce, tackle, dropkick, death from above) still flying after its planned time: 10% speed
-// until it lands. A normal grab lands in time; one from farther than normal overruns by a third of a second or more,
-// which at 10% is seconds of slow motion.
 const char* const SLOWMO_PICK_CODE = "40 53 48 83 EC 20 48 8B 81 B8 13 00 00 48 8B D9 80 78 5C 00";
 const uint8_t SLOWMO_PICK_PROLOGUE[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x81, 0xB8, 0x13, 0x00, 0x00, 0x48, 0x8B, 0xD9};
 const int GRAB_CONTROLLER = 0xc88, GRAB_TIME = 0x2a0, GRAB_PLANNED = 0x2a4, SLOWMO_GRAB_OVERRUN = 7, SLOWMO_NONE = 0;
-const float SLOWMO_OVERRUN_MAX = 0.03f;  // game seconds: about a third of a second at 10% speed
+const float SLOWMO_OVERRUN_MAX = 0.03f;
 
 using SpikeStartFn = bool(__fastcall*)(uintptr_t controller, uintptr_t spike, int kind);
 using SpikeSearchFn = bool(__fastcall*)(uintptr_t result, uintptr_t owner, const cheats::Vec3* from, const cheats::Vec3* velocity, float time,
@@ -160,8 +141,6 @@ inline bool __fastcall spike_start_hook(uintptr_t controller, uintptr_t spike, i
     return spike_start_original(controller, (uintptr_t)&hit, kind);
 }
 
-// Spike range speeds the throw up (a faster throw searches farther and lands sooner), Spike angle retries the search
-// with the throw turned in SPIKE_TURN_STEP_DEG steps both ways, nearest angle first. The game still checks every trap.
 inline std::vector<cheats::Vec3> spike_throws(cheats::Vec3 v, float range, float turn) {
     float speed = 1 + (SPIKE_SPEED_MAX - 1) * range;
     std::vector<cheats::Vec3> out{{v.x * speed, v.y, v.z * speed}};
@@ -174,10 +153,6 @@ inline std::vector<cheats::Vec3> spike_throws(cheats::Vec3 v, float range, float
     return out;
 }
 
-// Auto-Kill: a player we started a grab on gets spikes where it stands. The spike search fills its result (kept at
-// PVPGrabController+0x2ec and sent in the grab message to every game) with a trap id (-1 none), the landing point, the
-// trap's axis, the gravity (FLT_MAX none) and the flight time; SpikesHitController::Start (gamedll d86ce0) only checks
-// those and impales at the landing point. An id no trap has makes the impale skip the trap's own model.
 const double KILL_PENDING_SECONDS = 4;
 const float KILL_FLIGHT = 0.1f;
 inline std::mutex kill_mx;
@@ -224,8 +199,6 @@ inline int __fastcall slowmo_pick_hook(uintptr_t player) {
     return game::rdv<float>(grab + GRAB_TIME) - game::rdv<float>(grab + GRAB_PLANNED) > SLOWMO_OVERRUN_MAX ? SLOWMO_NONE : mode;
 }
 
-// A new grab on us (its id is not the one the controller already runs) is dropped before it is applied, so our game
-// never moves us. A grab already running always goes through, so switching a shield on mid-grab cannot leave us stuck.
 inline bool refuse_grab(uintptr_t controller, uintptr_t message, bool at_me, const char* how) {
     int id = game::rdv<int>(message + MSG_ID, -1), kind = game::rdv<int>(message + MSG_KIND, -1);
     if (!at_me || id < 0 || id == game::rdv<int>(controller + GRAB_ID, -1)) return false;
@@ -251,7 +224,6 @@ inline detect::Kind detect_kind(Event e) {
     }
 }
 
-// Detection: how far another player was from his target when his new grab started.
 inline void measure_grab(uintptr_t controller, uintptr_t message, uintptr_t me) {
     uintptr_t owner = game::rdv<uintptr_t>(message + MSG_OWNER), target = game::rdv<uintptr_t>(message + MSG_TARGET);
     detect::Kind k = detect_kind(grab_event(game::rdv<int>(message + MSG_KIND)));
@@ -296,7 +268,6 @@ inline bool install() {
     return spike_start_original && spike_search_original && slowmo_pick_original && grab_apply_original && knock_apply_original;
 }
 
-// Auto-Evade. Yaw 0 looks along +Z and grows toward +X; pitch grows upward. Radians.
 inline void aim_angles(cheats::Vec3 eye, cheats::Vec3 target, float& yaw, float& pitch) {
     float dx = target.x - eye.x, dy = target.y - eye.y, dz = target.z - eye.z;
     yaw = std::atan2(dx, dz), pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
@@ -304,15 +275,10 @@ inline void aim_angles(cheats::Vec3 eye, cheats::Vec3 target, float& yaw, float&
 
 inline double reaction(bool instant) { return cheats::reaction_time(instant); }
 
-// A tackle is a sprint straight at you: closing faster than TACKLE_SPEED inside TACKLE_REACH. A ground pound comes
-// down on you from above: the hunter falls faster than POUND_FALL within POUND_REACH. Each starts one dodge step.
 const float TACKLE_REACH = 9, TACKLE_SPEED = 11, TACKLE_HEIGHT = 2.5f, POUND_REACH = 9, POUND_FALL = 8, POUND_ABOVE = 1.5f;
 const double AIM_SECONDS = 1.0, TRACK_GAP = 0.25;
 const DWORD STEP_MS = 280, FLASHLIGHT_PRESS_MS = 80;
-// A pounce is the hunter flying at you: closing faster than POUNCE_SPEED inside POUNCE_REACH, off the ground.
 const float POUNCE_REACH = 30, POUNCE_SPEED = 14, POUNCE_RISE = 0.5f;
-// The UV light is the flashlight (T by default, DIK_T) in Be the Zombie. Its on/off state is not read from the game:
-// every press of the key toggles it, and a UV Suppressor turns it off.
 const BYTE FLASHLIGHT_KEY = 0x14;
 inline bool uv_on = false, flashlight_held = false;
 
@@ -416,7 +382,6 @@ inline void auto_evade() {
 
 struct Loop { double due = -1; bool was_alive = false; };
 
-// Arms when the target is first seen alive or comes back alive, fires once delay seconds later.
 inline bool loop_fire(Loop& l, bool alive, double now, float delay) {
     if (!alive) return l = Loop{}, false;
     if (!l.was_alive) l.was_alive = true, l.due = now + delay;
@@ -467,7 +432,6 @@ inline int kill_once() {
     return started;
 }
 
-// Called every frame: Kill once requests and the Auto-Kill loop, one Loop per target player.
 inline void auto_kill() {
     using namespace cheats;
     if (side != SIDE_SURVIVOR && side != SIDE_HUNTER) return;

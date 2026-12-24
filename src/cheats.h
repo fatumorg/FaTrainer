@@ -329,8 +329,6 @@ inline uintptr_t locations_root = 0, vt_quest_goals = 0, vt_quest = 0;
 const char LOCATIONS_CODE[] = "8B D7 48 8B CE E8 ? ? ? ? E8 ? ? ? ? 48 8B D8 8B 48 08 8B 40 0C FF C1 3B C8";
 const int LOCATIONS_GETTER_CALL = 10;
 
-// The spike search keeps these vars in function statics, read once behind a thread-safe init guard, so the var hook
-// cannot reach them after the first search. The statics are written directly once the game has filled them.
 struct CachedVar { const char* name; float at_max; uintptr_t value = 0, guard = 0; float original = NAN; };
 inline CachedVar SPIKE_VARS[] = {{"f_btz_pvpgrab_spikes_distance_to_path_max_min", 6}, {"f_btz_pvpgrab_spikes_extra_raytrace_radius", 3},
                                  {"f_btz_pvpgrab_spikes_interrupt_search_distance_xz", 12}};
@@ -363,7 +361,6 @@ inline bool locate_cached_var(uintptr_t base, CachedVar& v) {
     if (!lea) return false;
     for (uintptr_t p = lea; p > lea - CACHE_GUARD_WITHIN && !v.guard; p--)
         if (rdv<uint16_t>(p) == 0x3D83 && rdv<uint8_t>(p + 6) == 0xFF) v.guard = game::rip_target(p, 2, 7);
-    // The float sits right after its guard; the store can be in the cold chunk's parent, before or after the lookup.
     for (uintptr_t p = lea - CACHE_STORE_WITHIN; v.guard && p < lea + CACHE_STORE_WITHIN && !v.value; p++)
         if (rdv<uint32_t>(p) == 0x05110FF3 && game::rip_target(p, 4, 8) == v.guard + 4) v.value = v.guard + 4;
     return v.value && v.guard;
@@ -1883,7 +1880,6 @@ using EngineGetterFn = uintptr_t (*)(uintptr_t);
 inline EngineGetterFn active_level = nullptr, view_camera = nullptr, object_level = nullptr;
 const size_t GS_LEVEL = 0x20;
 
-// The player's level first: off the game thread GetActiveLevel flips between 0, the player's level and others.
 inline uintptr_t current_level() {
     if (object_level && player && rdv<uintptr_t>(player) == g.vt_player && rdv<uintptr_t>(player + GS_LEVEL)) return object_level(player);
     uintptr_t game_object = profile_root ? rdv<uintptr_t>(profile_root) : 0;
@@ -2037,7 +2033,6 @@ inline int kill_enemies(float radius) {
     return killed;
 }
 
-// Nests are seen through the module update hook while you are a survivor; one not updated for NEST_FORGET is gone.
 inline std::map<uintptr_t, DWORD> nest_seen;
 const DWORD NEST_FORGET = 5000;
 const DWORD NEST_GAP_MS = 500;
@@ -2093,9 +2088,6 @@ inline float tweak_strength(const char* key) {
     return t && t->max > 1 ? std::clamp((t->factor - 1.0f) / (t->max - 1.0f), 0.0f, 1.0f) : 0.0f;
 }
 
-// The Be The Zombie mission forfeits the humans after SetHumanAfkForfeitTime without input and after
-// SetHumanNoInteractionkForfeitTime without touching a nest; both are read from its ZombieMissionActionDef.
-// Heap blocks that still carry that vtable but hold pointers (+8, the action kind, is then a pointer) are skipped.
 const int MISSION_KIND = 0x8, MISSION_AFK_FORFEIT = 0x48, MISSION_IDLE_FORFEIT = 0x4c;
 const uint64_t MISSION_KIND_MAX = 0x100;
 const float FORFEIT_MIN = 1.0f, FORFEIT_NEVER = 3.0e7f;
@@ -2241,7 +2233,6 @@ inline void scan_targets(bool enemies, bool players) {
 
 inline uintptr_t remote_logical_player(uintptr_t p);
 
-// Only the logical level points at a LogicalPlayer (+9d8, yours); players are matched to the others by remote_logical_player.
 inline uintptr_t logical_player(uintptr_t p) {
     uintptr_t lp = rdv<uintptr_t>(p + LOGICAL_PLAYER);
     if (lp && g.vt_logical_player && rdv<uintptr_t>(lp) == g.vt_logical_player) return lp;
@@ -2704,7 +2695,6 @@ inline double reaction_time(bool instant) { return instant ? 0 : REACTION_MIN + 
 
 const float SPIT_LOCK_LIFT = 300;
 
-// Dodge steps aside after a reaction time; Lock lifts the spit far above its path, so it lands nowhere near you.
 inline void dodge_spits(bool lock, bool instant) {
     double now = now_seconds();
     float m[16];
@@ -2762,7 +2752,6 @@ inline void dodge_spits(bool lock, bool instant) {
     for (auto it = flying.begin(); it != flying.end();) it = present.count(it->first) ? std::next(it) : flying.erase(it);
 }
 
-// The flare is dropped, not thrown: the camera looks down at your feet while the throw runs, then back where it was.
 const float FLARE_DROP_PITCH = -1.4f, PITCH_COUNTS_PER_RADIAN = 440, PITCH_GAIN = 0.5f, PITCH_MAX_COUNTS = 120;
 const double FLARE_LOOK_SECONDS = 0.8, FLARE_RESTORE_SECONDS = 0.4;
 inline double flare_look_until = -1;
@@ -2884,9 +2873,6 @@ inline uintptr_t own_logical_player(uintptr_t who) {
     return from_profile ? from_profile : logical_player(who);
 }
 
-// Every LogicalPlayer of the match sits in the logical level's list (+9c0, count +9c8; gamedll 48bf70 picks hunters
-// and survivors from it). Which body a LogicalPlayer drives is learned from your own pair: the field of your
-// LogicalPlayer that points at your player. Until it is known, the others share a role when they all have the same one.
 const int LOGICAL_PLAYERS = 0x9c0, LOGICAL_PLAYER_COUNT = 0x9c8, LOGICAL_PLAYER_SPAN = 0x1000;
 const uint32_t LOGICAL_PLAYERS_MAX = 64;
 inline std::atomic<int> body_link{-1};
