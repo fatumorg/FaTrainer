@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b25
+
+Lobby Update
+
+- New: Session settings in the Lobby: game visibility, human co-ops, zombie invasion and invasion frequency. Changes apply to the running session and are remembered, like in the game's own menu. Zombie invasion also offers Anytime.
+- If you joined someone else's game you see the host's values, but only the host can change them. The difficulty is shown only.
+- This is a beta build. These changes were checked by the self test and against the game's files, not yet in a running session.
+
 ## 3.0 b24
 
 Lobby Update
