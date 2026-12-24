@@ -6,8 +6,9 @@ NAME=$(sed -n 's/^#define FATRAINER_NAME "\(.*\)"/\1/p' src/version.h)
 SLUG=${VER// /-}
 HEADING="## $VER"
 awk -v v="$HEADING" -v n="$NAME" '$0 == v {getline; getline; found = $0 == n} END {exit !found}' CHANGELOG.md || { echo "CHANGELOG.md has no $HEADING section named $NAME"; exit 1; }
-./build.sh
+./build.sh & dlls=$!
 ./build_installer.sh
+wait $dlls
 OUT=dist/release
 mkdir -p "$OUT"
 rm -f "$OUT/xinput1_3.dll" "$OUT/xinput1_3-visuals.dll" "$OUT/CHANGELOG.md" "$OUT/version.txt" "$OUT/version-visuals.txt" "$OUT/notes.md"
