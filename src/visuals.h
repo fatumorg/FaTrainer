@@ -148,16 +148,24 @@ inline void install_var_hook(uintptr_t root, bool floats_wanted, VarFloatFn scal
 const int FLASH_COLORS[] = {0x180, 0x18c, 0x198, 0x1a4, 0x1b0}, FLASH_BEAMS[] = {0x198, 0x1b0};
 const int FLASH_INTENSITIES[] = {0x1bc, 0x1c0};
 const int FLASH_PART_BYTES = 0x1c4 - 0x180;
-struct UvOriginal { uint8_t bytes[FLASH_PART_BYTES]; };
+struct UvOriginal { const ItemInfo* item; uint8_t bytes[FLASH_PART_BYTES]; };
 inline std::map<uintptr_t, UvOriginal> uv_originals;
-inline bool uv_applied = false;
+inline bool uv_applied = false, uv_lost = false;
 
 inline bool uv_desc(uintptr_t desc) {
     float c[3];
     return rd(desc + FLASH_COLORS[0], c, sizeof c) && c[2] >= 200 && c[2] <= 260 && c[1] < 50 && c[0] < 120;
 }
 
+inline void forget_stale_uv() {
+    for (auto it = uv_originals.begin(); it != uv_originals.end();) {
+        if (game::holds_item(it->first, it->second.item)) ++it;
+        else it = uv_originals.erase(it), uv_lost = true;
+    }
+}
+
 inline void apply_uv_light(bool on, const float color[3], float glow) {
+    forget_stale_uv();
     if (!on) {
         if (uv_applied)
             for (auto& [desc, o] : uv_originals) game::wr_bytes(desc + FLASH_COLORS[0], o.bytes, sizeof o.bytes);
@@ -167,9 +175,9 @@ inline void apply_uv_light(bool on, const float color[3], float glow) {
     for (int i = 0; i < ITEM_COUNT; i++) {
         if (std::isnan(ITEMS[i].st[ST_DepletionTime])) continue;
         auto d = game::g.descs.find(ITEMS[i].id);
-        if (d == game::g.descs.end() || uv_originals.count(d->second) || !uv_desc(d->second)) continue;
-        UvOriginal o;
-        if (rd(d->second + FLASH_COLORS[0], o.bytes, sizeof o.bytes)) uv_originals[d->second] = o;
+        if (d == game::g.descs.end() || uv_originals.count(d->second) || !game::holds_item(d->second, &ITEMS[i]) || !uv_desc(d->second)) continue;
+        UvOriginal o{&ITEMS[i], {}};
+        if (rd(d->second + FLASH_COLORS[0], o.bytes, sizeof o.bytes)) uv_originals[d->second] = o, uv_lost = false;
     }
     for (auto& [desc, o] : uv_originals) {
         uint8_t now[FLASH_PART_BYTES];
@@ -943,7 +951,7 @@ inline bool looks_missing() {
     bool descs_missing;
     {
         std::lock_guard<std::mutex> l(game::mx);
-        descs_missing = game::g.descs.empty();
+        descs_missing = game::g.descs.empty() || uv_lost;
     }
     return (hud_colors_on() && !hud_found()) || (config::cfg.uv.on && descs_missing);
 }

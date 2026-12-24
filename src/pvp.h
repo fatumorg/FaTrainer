@@ -135,6 +135,15 @@ inline void locate(uintptr_t base) {
     if (auto start = game::find_code(base, GRAB_START_CODE, 2); start.size() == 1) grab_start_fn = start[0];
 }
 
+const int32_t NO_TRAP = -1, STAND_IN_TRAP = 0, LAST_OBJECT_ID = 0x7ffff;
+struct SpikeHit { int32_t trap; cheats::Vec3 at, axis; float gravity, time; };
+static_assert(sizeof(SpikeHit) == 0x24, "spike search result");
+
+inline SpikeHit safe_spike(SpikeHit hit) {
+    if (hit.trap < NO_TRAP || hit.trap > LAST_OBJECT_ID) hit.trap = STAND_IN_TRAP;
+    return hit;
+}
+
 inline bool own_spike_controller(uintptr_t controller) {
     uintptr_t me = cheats::local_object();
     return me && spike_controller > 0 && controller == game::rdv<uintptr_t>(me + spike_controller);
@@ -145,7 +154,10 @@ inline bool __fastcall spike_start_hook(uintptr_t controller, uintptr_t spike, i
     static DWORD last = 0;
     if (GetTickCount() - last > REFUSE_LOG_GAP)
         last = GetTickCount(), cheats::logf_hook("pvp: spike impale on %s (kind %d)%s", mine ? "you" : "another player", kind, refuse ? ", refused" : "");
-    return !refuse && spike_start_original(controller, spike, kind);
+    SpikeHit hit;
+    if (refuse || !game::rd(spike, &hit, sizeof hit)) return false;
+    hit = safe_spike(hit);
+    return spike_start_original(controller, (uintptr_t)&hit, kind);
 }
 
 // Spike range speeds the throw up (a faster throw searches farther and lands sooner), Spike angle retries the search
@@ -167,10 +179,7 @@ inline std::vector<cheats::Vec3> spike_throws(cheats::Vec3 v, float range, float
 // trap's axis, the gravity (FLT_MAX none) and the flight time; SpikesHitController::Start (gamedll d86ce0) only checks
 // those and impales at the landing point. An id no trap has makes the impale skip the trap's own model.
 const double KILL_PENDING_SECONDS = 4;
-const int32_t NO_SUCH_TRAP = 0x7ffffff0;
 const float KILL_FLIGHT = 0.1f;
-struct SpikeHit { int32_t trap; cheats::Vec3 at, axis; float gravity, time; };
-static_assert(sizeof(SpikeHit) == 0x24, "spike search result");
 inline std::mutex kill_mx;
 inline std::map<uintptr_t, double> kill_pending;
 
@@ -183,7 +192,7 @@ inline bool kill_wanted(uintptr_t p) {
 inline bool spikes_here(uintptr_t result, uintptr_t owner, const cheats::Vec3* from, const cheats::Vec3* velocity, float gravity, uintptr_t player) {
     cheats::Vec3 axis{1, 0, 0};
     if (float h = velocity ? std::sqrt(velocity->x * velocity->x + velocity->z * velocity->z) : 0; h > 0.01f) axis = {velocity->x / h, 0, velocity->z / h};
-    *(SpikeHit*)result = {NO_SUCH_TRAP, *from, axis, gravity, KILL_FLIGHT};
+    *(SpikeHit*)result = {STAND_IN_TRAP, *from, axis, gravity, KILL_FLIGHT};
     cheats::logf_hook("pvp: auto-kill puts spikes under a player");
     std::lock_guard<std::mutex> l(kill_mx);
     kill_pending.erase(owner), kill_pending.erase(player);

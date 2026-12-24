@@ -1173,28 +1173,32 @@ inline const char* const BLAST_SPITS[] = {"Throwable_Control_The_Horde", "Throwa
 inline const char* const TOXIC_SPITS[] = {"ZZZZZ_Throwable_Toxic_Spit", "ZZZZZ_Throwable_Toxic_Spit_Pound_Inner", "ZZZZZ_Throwable_Toxic_Spit_Pound_Outer"};
 const int TOXIC_SPLASH_MIN = 0x468, TOXIC_SPLASH_MAX = 0x46c;
 const float TOXIC_SPLASH_LIMIT = 20.0f;
-inline std::map<uintptr_t, float> spit_radius_originals;
+struct SpitRadius { uintptr_t desc; const ItemInfo* item; float original; };
+inline std::map<uintptr_t, SpitRadius> spit_radius_originals;
 
-inline void remember_radius(uintptr_t at, float expected) {
+inline void remember_radius(uintptr_t desc, int off, const ItemInfo* item, float expected) {
+    uintptr_t at = desc + off;
     float v = rdv<float>(at, NAN);
-    if (!spit_radius_originals.count(at) && v > 0 && (std::isnan(expected) ? v <= TOXIC_SPLASH_LIMIT : v == expected)) spit_radius_originals[at] = v;
+    if (!spit_radius_originals.count(at) && game::holds_item(desc, item) && v > 0 && (std::isnan(expected) ? v <= TOXIC_SPLASH_LIMIT : v == expected))
+        spit_radius_originals[at] = {desc, item, v};
 }
 
 inline void apply_spit_radius(float factor) {
+    for (auto it = spit_radius_originals.begin(); it != spit_radius_originals.end();) it = game::holds_item(it->second.desc, it->second.item) ? std::next(it) : spit_radius_originals.erase(it);
     const auto& range = g.stats[ST_DamageRange];
     if (factor != 1.0f && range.off >= 0 && range.is_float)
         for (const char* id : BLAST_SPITS)
-            if (auto d = g.descs.find(id); d != g.descs.end()) remember_radius(d->second + range.off, game::lookup(id) ? game::lookup(id)->st[ST_DamageRange] : NAN);
+            if (auto d = g.descs.find(id); d != g.descs.end()) remember_radius(d->second, range.off, game::lookup(id), game::lookup(id) ? game::lookup(id)->st[ST_DamageRange] : NAN);
     if (factor != 1.0f)
         for (const char* id : TOXIC_SPITS)
             if (auto d = g.descs.find(id); d != g.descs.end()) {
                 float lo = rdv<float>(d->second + TOXIC_SPLASH_MIN, NAN), hi = rdv<float>(d->second + TOXIC_SPLASH_MAX, NAN);
                 if (!(lo > 0 && hi >= lo && hi <= TOXIC_SPLASH_LIMIT)) continue;
-                remember_radius(d->second + TOXIC_SPLASH_MIN, NAN);
-                remember_radius(d->second + TOXIC_SPLASH_MAX, NAN);
+                remember_radius(d->second, TOXIC_SPLASH_MIN, game::lookup(id), NAN);
+                remember_radius(d->second, TOXIC_SPLASH_MAX, game::lookup(id), NAN);
             }
-    for (auto& [at, original] : spit_radius_originals) {
-        float want = original * factor;
+    for (auto& [at, radius] : spit_radius_originals) {
+        float want = radius.original * factor;
         if (rdv<float>(at, NAN) != want) wr<float>(at, want);
     }
 }
@@ -1801,7 +1805,7 @@ inline void apply_weapon_edits() {
     std::lock_guard<std::mutex> l(edits_mx);
     for (auto& [id, stats] : weapon_edits) {
         auto d = g.descs.find(id);
-        if (d == g.descs.end()) continue;
+        if (d == g.descs.end() || !game::holds_item(d->second, game::lookup(id.c_str()))) continue;
         for (auto& [key, v] : stats) {
             int type = effect_type(key);
             if (key == SLOTS_KEY && game::upgrade_slots(d->second) != (int)v) game::set_upgrade_slots(d->second, (int)v);

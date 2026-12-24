@@ -1122,7 +1122,9 @@ int main(int argc, char** argv) {
         cheats::Vec3 at{10, 2, -3}, v{0, 5, 4};
         { std::lock_guard<std::mutex> l(pvp::kill_mx); pvp::kill_pending[0x1234] = cheats::now_seconds() + 10; }
         CHECK(pvp::spikes_here((uintptr_t)&hit, 0, &at, &v, -9.81f, 0x1234));
-        CHECK(hit.trap != -1 && hit.at.x == 10 && hit.at.y == 2 && hit.at.z == -3 && hit.axis.z == 1 && hit.axis.y == 0);
+        CHECK(hit.trap >= 0 && hit.trap <= 0x7ffff && hit.at.x == 10 && hit.at.y == 2 && hit.at.z == -3 && hit.axis.z == 1 && hit.axis.y == 0);
+        CHECK(pvp::safe_spike({0x7ffffff0, at, v, 1, 1}).trap == 0 && pvp::safe_spike({-5, at, v, 1, 1}).trap == 0 && pvp::safe_spike({0x80000, at, v, 1, 1}).trap == 0);
+        CHECK(pvp::safe_spike({-1, at, v, 1, 1}).trap == -1 && pvp::safe_spike({1234, at, v, 1, 1}).trap == 1234 && pvp::safe_spike({0x7ffff, at, v, 1, 1}).at.x == 10);
         CHECK(hit.gravity < 3.0e38f && hit.time >= 0 && !pvp::kill_wanted(0x1234));
     }
     CHECK(pvp::grab_apply_fn == game::g.base + 0xd6b530 && !memcmp((const void*)pvp::grab_apply_fn, pvp::GRAB_APPLY_PROLOGUE, sizeof pvp::GRAB_APPLY_PROLOGUE));
@@ -2450,6 +2452,19 @@ int main(int argc, char** argv) {
         CHECK(game::rdv<float>(uv + 0x1bc) == 7.0f);
         cheats::apply_uv_light(false, red, 2.0f);
         CHECK(game::rdv<float>(uv + 0x180) == 50 && game::rdv<float>(uv + 0x188) == 255 && game::rdv<float>(uv + 0x1bc) == 3.5f);
+        for (bool renamed : {true, false}) {
+            cheats::apply_uv_light(true, red, 2.0f);
+            CHECK(cheats::uv_originals.count(uv));
+            uintptr_t at = renamed ? uv + game::g.desc_name : uv, kept = game::rdv<uintptr_t>(at);
+            game::wr<uintptr_t>(at, renamed ? (uintptr_t)game::lookup("Crossbow_SHU")->id : 0x3d4ccccd);
+            game::wr<float>(uv + 0x1bc, 9.0f);
+            cheats::apply_uv_light(true, red, 2.0f);
+            CHECK(game::rdv<float>(uv + 0x1bc) == 9.0f && !cheats::uv_originals.count(uv));
+            cheats::apply_uv_light(false, red, 2.0f);
+            CHECK(game::rdv<float>(uv + 0x1bc) == 9.0f);
+            game::wr<uintptr_t>(at, kept);
+            game::wr_bytes(uv + 0x180, full, sizeof full);
+        }
     }
     {
         input::press(0x04, 60);
@@ -2542,6 +2557,17 @@ int main(int argc, char** argv) {
         cheats::tick();
         CHECK(game::rdv<float>(camo + RANGE_OFF) == 5.0f && game::rdv<float>(toxic + cheats::TOXIC_SPLASH_MIN) == 1.0f &&
               game::rdv<float>(toxic + cheats::TOXIC_SPLASH_MAX) == 4.0f);
+        cheats::find_tweak("z_spit")->factor = 3.0f;
+        cheats::tick();
+        CHECK(game::rdv<float>(camo + RANGE_OFF) == 15.0f);
+        uintptr_t camo_vt = game::rdv<uintptr_t>(camo);
+        w.put<uintptr_t>(camo, 0x3d4ccccd), w.put<float>(camo + RANGE_OFF, 7.0f);
+        cheats::tick();
+        CHECK(game::rdv<float>(camo + RANGE_OFF) == 7.0f);
+        cheats::all_off();
+        cheats::tick();
+        CHECK(game::rdv<float>(camo + RANGE_OFF) == 7.0f);
+        w.put<uintptr_t>(camo, camo_vt), w.put<float>(camo + RANGE_OFF, 5.0f);
         game::wr<uintptr_t>(w.player + cheats::LOGICAL_PLAYER, saved_logical);
         game::g.stats[ST_DamageRange] = saved_range;
         cheats::spit_radius_originals.clear();

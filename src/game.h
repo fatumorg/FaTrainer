@@ -396,6 +396,8 @@ inline bool desc_alive(uintptr_t desc) {
     return desc && g.desc_vts.count(rdv<uintptr_t>(desc)) && str_at(rdv<uintptr_t>(desc + g.desc_name));
 }
 
+inline bool holds_item(uintptr_t desc, const ItemInfo* item) { return item && desc_alive(desc) && str_at(rdv<uintptr_t>(desc + g.desc_name)) == item; }
+
 inline bool firearm_desc(uintptr_t desc) { return desc && g.vt_firearm_desc && rdv<uintptr_t>(desc) == g.vt_firearm_desc; }
 
 inline const StatField& stat_field(uintptr_t desc, int s) {
