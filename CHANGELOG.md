@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b22
+
+Lobby Update
+
+- Fixed: some menus showed controller buttons ((A), (B)) while you play on the keyboard: Accept, Reject, Choose and Cancel in the challenge menus, and Track quest in the quest log. The game only had controller icons for these. They now show Enter and Esc on the keyboard and switch back to (A) and (B) when you pick up a controller. Both versions do this.
+- Still open: Undropkickable, No death from above and Lock stop the attack only in your own game. Lock does nothing against the tackle yet.
+- This is a beta build. The fix was checked by the self test and against the game's files, not yet in a running game.
+
 ## 3.0 b21
 
 Lobby Update
