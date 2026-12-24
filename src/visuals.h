@@ -1389,6 +1389,25 @@ inline void locate_messages(uintptr_t gamedll) {
     }
 }
 
+const char INPUT_SETTINGS_CODE[] = "48 8B 05 ? ? ? ? C6 86 28 01 00 00 01 48 8B 48 50 48 8B 99 C0 00 00 00";
+const size_t GAME_OPTIONS = 0x50, OPTIONS_INPUT = 0xc0, INPUT_DEVICE = 0x10;
+const int DEVICE_UNKNOWN = -1, DEVICE_KEYBOARD = 0;
+struct ButtonText { const char* key; const wchar_t *keyboard, *controller; };
+const ButtonText BUTTON_TEXTS[] = {{"[Button_Select]", L"&[PC_ENTER]&", L"&[A]&"}, {"[Button_Cancel]", L"&[PC_ESC]&", L"&[B]&"}};
+inline uintptr_t input_settings_global = 0;
+
+inline bool locate_input_device(uintptr_t gamedll) {
+    if (auto hits = game::find_code(gamedll, INPUT_SETTINGS_CODE, 2); hits.size() == 1) input_settings_global = game::rip_target(hits[0], 3, 7);
+    return input_settings_global;
+}
+
+inline int input_device() {
+    uintptr_t at = input_settings_global ? rdv<uintptr_t>(input_settings_global) : 0;
+    if (at) at = rdv<uintptr_t>(at + GAME_OPTIONS);
+    if (at) at = rdv<uintptr_t>(at + OPTIONS_INPUT);
+    return at ? rdv<int>(at + INPUT_DEVICE, DEVICE_UNKNOWN) : DEVICE_UNKNOWN;
+}
+
 inline uintptr_t game_messages() {
     uintptr_t game_object = messages_api.game_global ? rdv<uintptr_t>(messages_api.game_global) : 0;
     return game_object && messages_api.post ? rdv<uintptr_t>(game_object + GAME_MESSAGES) : 0;
@@ -1555,6 +1574,17 @@ inline const wchar_t* shown_text(const std::string& key) {
     return e ? e->text : nullptr;
 }
 
+inline bool keep_button_texts() {
+    int device = input_device();
+    if (device < DEVICE_KEYBOARD) return false;
+    bool wrote = false;
+    for (auto& b : BUTTON_TEXTS) {
+        const wchar_t *shown = shown_text(b.key), *wanted = device == DEVICE_KEYBOARD ? b.keyboard : b.controller;
+        if (shown && wcscmp(shown, wanted) && !config::cfg.texts.count(b.key)) put_text(b.key, wanted), wrote = true;
+    }
+    return wrote;
+}
+
 inline std::mutex shown_texts_mx;
 inline std::vector<uintptr_t> shown_texts;
 inline std::atomic<bool> shown_texts_scanning{false}, shown_texts_found{false};
@@ -1595,7 +1625,9 @@ inline void keep_texts() {
     for (auto& [code, lib] : in_use)
         for (size_t i = 0; !full && i < lib->size() && i < sentinels.size(); i++)
             if (!(*lib)[i].texts.empty() && shown_text((*lib)[i].texts[0].key) != sentinels[i]) full = true;
-    bool wrote = false;
+    static bool buttons_logged = false;
+    bool buttons = keep_button_texts(), wrote = buttons;
+    if (buttons && !buttons_logged) buttons_logged = true, texts_log("texts: button prompts follow the input device");
     for (auto it = user_written.begin(); it != user_written.end();)
         if (c.texts.count(*it)) ++it;
         else it = user_written.erase(it), full = true;
@@ -1627,7 +1659,7 @@ inline void keep_texts() {
             for (size_t i = 0; i < lib->size(); i++) sentinels.push_back((*lib)[i].texts.empty() ? nullptr : shown_text((*lib)[i].texts[0].key));
         applied_codes = codes, applied_libraries = libs;
         if (wrote) find_shown_texts();
-    }
+    } else if (buttons) find_shown_texts();
     if (wrote) texts_written();
     int relocalized = relocalize_shown_texts();
     if (relocalized >= 0) texts_written(), texts_log("texts: %d shown texts localized again", relocalized);

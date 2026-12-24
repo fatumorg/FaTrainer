@@ -76,7 +76,6 @@ static std::atomic<long> g_frames{0};
 static std::string g_outdated;
 static std::atomic<int> g_build = menu::NOTICE_UPDATE;
 
-// True for a mouse packet.
 static bool on_raw_input(LPARAM l) {
     RAWINPUT ri;
     UINT sz = sizeof ri;
@@ -745,6 +744,7 @@ static void main_thread() {
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif
     visuals::locate_texts((uintptr_t)gamedll, engine);
+    logf("input device: %s", visuals::locate_input_device((uintptr_t)gamedll) ? "ready" : "not found");
     logf("texts: %s, killfeed %s", visuals::texts_api.find && visuals::tools_global ? "ready" : "not found",
          visuals::messages_api.post && visuals::messages_api.game_global ? "ready" : "not found");
     logf("input blocking: %d directinput vtables", input::install(engine));
@@ -815,6 +815,7 @@ static void main_thread() {
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif
     visuals::locate_texts((uintptr_t)gamedll, engine);
+    logf("input device: %s", visuals::locate_input_device((uintptr_t)gamedll) ? "ready" : "not found");
     logf("texts: %s, killfeed %s", visuals::texts_api.find && visuals::tools_global ? "ready" : "not found",
          visuals::messages_api.post && visuals::messages_api.game_global ? "ready" : "not found");
     logf("input blocking: %d directinput vtables", input::install(engine));

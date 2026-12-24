@@ -471,6 +471,7 @@ int main(int argc, char** argv) {
         HMODULE engine = LoadLibraryExA(engine_dir.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
         CHECK(visuals::locate_engine(engine));
         visuals::locate_texts(game::g.base, engine);
+        CHECK(visuals::locate_input_device(game::g.base));
         CHECK(visuals::tools_global == cheats::var_root && visuals::texts_api.find && (uintptr_t)visuals::texts_api.find - (uintptr_t)engine == 0x634e30);
         CHECK(visuals::messages_api.post && (uintptr_t)visuals::messages_api.post - game::g.base == 0x57bdc0 && visuals::messages_api.game_global - game::g.base == 0x1c16358);
         auto english = std::make_shared<const visuals::TextLibrary>(visuals::load_language(visuals::game_folder(), "En"));
@@ -2227,6 +2228,23 @@ int main(int argc, char** argv) {
         CHECK(shown("Shopkeeper_X_DLG01") == hello_pl && visuals::subtitle_code().empty());
         config::cfg.subtitle_language.clear();
         visuals::started_language = saved_started, visuals::steam_language = saved_steam;
+        {
+            uintptr_t input[4] = {}, options[visuals::OPTIONS_INPUT / 8 + 1] = {}, game_object[visuals::OPTIONS_INPUT / 8 + 1] = {}, global = (uintptr_t)game_object;
+            game_object[visuals::GAME_OPTIONS / 8] = (uintptr_t)options, options[visuals::OPTIONS_INPUT / 8] = (uintptr_t)input;
+            uintptr_t saved_input = std::exchange(visuals::input_settings_global, (uintptr_t)&global);
+            CHECK(saved_input - game::g.base == 0x1c16348);
+            fake_load_text("[Button_Select]", L"&[A]&"), fake_load_text("[Button_Cancel]", L"&[B]&");
+            visuals::keep_texts();
+            CHECK(shown("[Button_Select]") == L"&[PC_ENTER]&" && shown("[Button_Cancel]") == L"&[PC_ESC]&");
+            *(int*)((uintptr_t)input + visuals::INPUT_DEVICE) = 1;
+            visuals::keep_texts();
+            CHECK(shown("[Button_Select]") == L"&[A]&" && shown("[Button_Cancel]") == L"&[B]&");
+            *(int*)((uintptr_t)input + visuals::INPUT_DEVICE) = visuals::DEVICE_KEYBOARD;
+            global = 0;
+            visuals::keep_texts();
+            CHECK(shown("[Button_Select]") == L"&[A]&" && visuals::input_device() == visuals::DEVICE_UNKNOWN);
+            visuals::input_settings_global = saved_input;
+        }
         {
             static uint64_t buckets[visuals::TEXT_BUCKETS * 3] = {};
             uintptr_t saved_table = std::exchange(visuals::texts_api.table, (uintptr_t)buckets);
