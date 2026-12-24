@@ -1208,6 +1208,24 @@ int main(int argc, char** argv) {
         CHECK(pvp::grab_start_fn == game::g.base + 0xd67a90);
         CHECK((uintptr_t)pvp::hit == game::g.base + 0xba9590 && (uintptr_t)pvp::no_item == game::g.base + 0x1ba818c);
         CHECK(!pvp::refill(0) && !pvp::explode(0x1234));
+        CHECK(pvp::revive_body == game::g.base + 0xbad5c0);
+        {
+            auto* code = (uint8_t*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+            const uint8_t before[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0xC1}, after[] = {0x48, 0x83, 0xC4, 0x28, 0xC3};
+            memcpy(code, before, sizeof before);
+            memcpy(code + sizeof before, pvp::SKIP_MISSING_BODY, sizeof pvp::SKIP_MISSING_BODY);
+            memcpy(code + sizeof before + sizeof pvp::SKIP_MISSING_BODY, after, sizeof after);
+            static uintptr_t woken = 0;
+            static uintptr_t slots[14] = {};
+            slots[13] = (uintptr_t)+[](uintptr_t body, bool on) { woken = on ? body : 0; };
+            uintptr_t body = (uintptr_t)slots;
+            auto revive = (void (*)(uintptr_t))code;
+            revive(0);
+            CHECK(!woken);
+            revive((uintptr_t)&body);
+            CHECK(woken == (uintptr_t)&body);
+            VirtualFree(code, 0, MEM_RELEASE);
+        }
         CHECK((uintptr_t)lobby::can_change_fn == game::g.base + 0x91e1a0 && lobby::vt_settings == game::g.base + 0x14b8b30);
         lobby::Session session;
         CHECK(!lobby::read_session(session) && !lobby::write_setting(lobby::VISIBILITY, 4) && !lobby::can_change);
@@ -1241,8 +1259,14 @@ int main(int argc, char** argv) {
             *(float*)(timer + dlc::BOZAK_LIMIT) = 60;
             auto kept_prison = game::g.prison_data, kept_bozak = game::g.bozak_timers;
             game::g.prison_data.clear(), game::g.bozak_timers = {(uintptr_t)timer};
-            CHECK(dlc::mode() == dlc::MODE_BOZAK && dlc::pause_bozak(true, 0.5f) == 1 && *(float*)(timer + dlc::BOZAK_LIMIT) == 60.5f);
-            CHECK(dlc::pause_bozak(false, 0.5f) == 1 && dlc::pause_bozak(true, 2.0f) == 1 && *(float*)(timer + dlc::BOZAK_LIMIT) == 60.5f);
+            float &limit = *(float*)(timer + dlc::BOZAK_LIMIT), &elapsed = *(float*)(timer + dlc::BOZAK_ELAPSED);
+            CHECK(dlc::mode() == dlc::MODE_BOZAK && dlc::pause_bozak(true) == 1 && limit == 60);
+            elapsed = 0.5f;
+            CHECK(dlc::pause_bozak(true) == 1 && limit == 60.5f && dlc::pause_bozak(true) == 1 && limit == 60.5f);
+            elapsed = 1;
+            CHECK(dlc::pause_bozak(false) == 1 && limit == 60.5f);
+            elapsed = 9;
+            CHECK(dlc::pause_bozak(true) == 1 && limit == 60.5f);
             game::g.prison_data = kept_prison, game::g.bozak_timers = kept_bozak;
         }
         lobby::Player host_survivor{}, hunter{}, joined{};

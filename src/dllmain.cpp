@@ -803,6 +803,7 @@ static void main_thread() {
          hook_state(pvp::slowmo_pick_original, pvp::slowmo_pick_fn), hook_state(pvp::grab_apply_original, pvp::grab_apply_fn),
          hook_state(pvp::knock_apply_original, pvp::knock_apply_fn));
     logf("tackle dodge hooks: %s", pvp::install_breaks() ? "ok" : pvp::grab_break ? "unexpected code" : "not found");
+    logf("respawn without a body: %s", pvp::guard_revive() ? "guarded" : "not found");
     logf("survivor level: %s", cheats::keep_lowered_survivor() ? "kept when a save loads" : "raise check not found");
     logf("cheats: %s", cheats::describe().c_str());
     HMODULE engine = GetModuleHandleA("engine_x64_rwdi.dll");

@@ -124,6 +124,17 @@ inline const uint32_t* no_item = nullptr;
 inline GrabApplyFn grab_apply_original = nullptr;
 inline KnockApplyFn knock_apply_original = nullptr;
 
+const char* const REVIVE_BODY_CODE =
+    "45 84 E4 74 31 48 8D 4B 18 FF 15 ? ? ? ? 48 85 C0 74 22 48 8D 4B 18 FF 15 ? ? ? ? 48 8B C8 48 8B 10 FF 92 A0 00 00 00 B2 01 48 8B C8 4C 8B 00 41 FF 50 68";
+const int REVIVE_BODY_AT = 42;
+const uint8_t SKIP_MISSING_BODY[] = {0x48, 0x91, 0xE3, 0x08, 0x48, 0x8B, 0x01, 0xB2, 0x01, 0xFF, 0x50, 0x68};
+inline uintptr_t revive_body = 0;
+
+inline bool guard_revive() {
+    if (revive_body) cheats::write_code(revive_body, SKIP_MISSING_BODY, sizeof SKIP_MISSING_BODY);
+    return revive_body != 0;
+}
+
 inline void locate(uintptr_t base) {
     auto hits = game::find_code(base, SPIKE_START_CALL, 2);
     if (hits.size() != 1) return;
@@ -134,6 +145,7 @@ inline void locate(uintptr_t base) {
     if (auto grab = game::find_code(base, GRAB_APPLY_CODE, 2); grab.size() == 1) grab_apply_fn = grab[0];
     if (auto knock = game::find_code(base, KNOCK_APPLY_CODE, 2); knock.size() == 1) knock_apply_fn = knock[0];
     if (auto start = game::find_code(base, GRAB_START_CODE, 2); start.size() == 1) grab_start_fn = start[0];
+    if (auto body = game::find_code(base, REVIVE_BODY_CODE, 2); body.size() == 1) revive_body = body[0] + REVIVE_BODY_AT;
     if (auto heal = game::find_code(base, HEAL_HIT_CODE, 2); heal.size() == 1)
         no_item = (const uint32_t*)game::rip_target(heal[0], 3, 7), hit = (HitFn)game::rip_target(heal[0] + HEAL_HIT_CALL, 1, 5);
     auto dodge = game::find_code(base, DODGE_BREAK_CALL, 2), flag = game::find_code(base, FLAG_BREAK_CALL, 2);
