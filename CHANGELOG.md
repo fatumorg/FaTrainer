@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0 b21
+
+Lobby Update
+
+- Fixed: Auto-Kill and Kill crashed the game when the target landed on the spikes. b20 told the game about a spike trap that does not exist, and the game read far outside its object list looking for it. It now names an object every map has.
+- Fixed: another player's game sending a trap that does not exist, as b20 does, no longer reaches yours.
+- Fixed: with a UV light color on, FaTrainer kept writing it to where the flashlight was before a save or match loaded. By then that memory belonged to something else, which could crash the game later. The Night Hunter's spit range slider did the same.
+- Fixed: a weapon edit could land on a different item for a few seconds after a load.
+- Fixed: the UV light color comes back by itself after a load in the Visuals Version.
+- About the crash on loading a save or changing game mode in 2.5 (gamedll_x64_rwdi.dll+6f6dd5): it fits weapon edits being written into items the game had already freed. That was fixed in 3.0 b3, and this build closes the same hole for the UV light color and the spit range.
+- Everyone who plays with b20 should update: its Auto-Kill sends the bad trap to every game in the session.
+- Still open: Undropkickable, No death from above and Lock stop the attack only in your own game. Lock does nothing against the tackle yet.
+- Still open: some menus show controller buttons ((A) PLAY, (A) BACK) while you play on the keyboard.
+- This is a beta build. The fixes were checked by the self test and against the game's code, not yet in a match.
+
 ## 3.0 b20
 
 Lobby Update
