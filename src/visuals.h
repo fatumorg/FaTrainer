@@ -1394,6 +1394,9 @@ const size_t GAME_OPTIONS = 0x50, OPTIONS_INPUT = 0xc0, INPUT_DEVICE = 0x10;
 const int DEVICE_UNKNOWN = -1, DEVICE_KEYBOARD = 0;
 struct ButtonText { const char* key; const wchar_t *keyboard, *controller; };
 const ButtonText BUTTON_TEXTS[] = {{"[Button_Select]", L"&[PC_ENTER]&", L"&[A]&"}, {"[Button_Cancel]", L"&[PC_ESC]&", L"&[B]&"}};
+const wchar_t PAD_ICON[] = L"&[X]&";
+const ButtonText ICON_TEXTS[] = {{"Hud_RespawnOptionQuestion", L"[Space]", PAD_ICON}, {"MLobby_RecvInvites_$", L"", PAD_ICON}};
+inline std::map<std::string, std::wstring> icon_originals;
 inline uintptr_t input_settings_global = 0;
 
 inline bool locate_input_device(uintptr_t gamedll) {
@@ -1574,6 +1577,13 @@ inline const wchar_t* shown_text(const std::string& key) {
     return e ? e->text : nullptr;
 }
 
+inline std::wstring with_key(std::wstring text, const std::wstring& key) {
+    size_t at = text.find(PAD_ICON), length = wcslen(PAD_ICON);
+    if (at == std::wstring::npos) return text;
+    if (key.empty() && text[at + length] == L' ') length++;
+    return text.replace(at, length, key);
+}
+
 inline bool keep_button_texts() {
     int device = input_device();
     if (device < DEVICE_KEYBOARD) return false;
@@ -1581,6 +1591,16 @@ inline bool keep_button_texts() {
     for (auto& b : BUTTON_TEXTS) {
         const wchar_t *shown = shown_text(b.key), *wanted = device == DEVICE_KEYBOARD ? b.keyboard : b.controller;
         if (shown && wcscmp(shown, wanted) && !config::cfg.texts.count(b.key)) put_text(b.key, wanted), wrote = true;
+    }
+    for (auto& b : ICON_TEXTS) {
+        const wchar_t* shown = shown_text(b.key);
+        if (!shown || config::cfg.texts.count(b.key)) continue;
+        if (wcsstr(shown, PAD_ICON)) icon_originals[b.key] = shown;
+        auto original = icon_originals.find(b.key);
+        if (original == icon_originals.end()) continue;
+        std::wstring keyboard = with_key(original->second, b.keyboard);
+        const std::wstring &wanted = device == DEVICE_KEYBOARD ? keyboard : original->second, &other = device == DEVICE_KEYBOARD ? original->second : keyboard;
+        if (shown == other && wanted != other) put_text(b.key, wanted), wrote = true;
     }
     return wrote;
 }
