@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b26
+
+Lobby Update
+
+- Fixed: a crash when you respawn, seen once right after an Auto-Kill throw (`gamedll+bad5c5` in the log). The game wakes up your body without checking that it exists. FaTrainer adds the missing check.
+- Fixed: Pause trial timers now follows the trial's own clock. Before, the time left went up while the game was paused or in slow motion.
+- This is a beta build. These changes were checked by the self test and against the game's files, not yet in a running game.
+
 ## 3.0 b25
 
 Lobby Update
