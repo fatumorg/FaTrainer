@@ -1128,11 +1128,53 @@ int main(int argc, char** argv) {
     }
     CHECK(pvp::grab_apply_fn == game::g.base + 0xd6b530 && !memcmp((const void*)pvp::grab_apply_fn, pvp::GRAB_APPLY_PROLOGUE, sizeof pvp::GRAB_APPLY_PROLOGUE));
     CHECK(pvp::knock_apply_fn == game::g.base + 0xd6d8a0 && !memcmp((const void*)pvp::knock_apply_fn, pvp::KNOCK_APPLY_PROLOGUE, sizeof pvp::KNOCK_APPLY_PROLOGUE));
+    CHECK(pvp::dodge_break_call == game::g.base + 0xd65b80 && pvp::flag_break_call == game::g.base + 0xd661e8 && (uintptr_t)pvp::grab_break == game::g.base + 0xd6d140);
+    {
+        static uint8_t hunter[0x1000], hunter_grab[0x500], survivor[0x1000], survivor_grab[0x500];
+        static int breaks, starts, sends;
+        static uintptr_t broken, started_on;
+        auto put = [](uint8_t* at, int offset, auto v) { memcpy(at + offset, &v, sizeof v); };
+        auto kept_break = pvp::grab_break;
+        auto kept_start = pvp::grab_start_fn, kept_vt = game::g.vt_player;
+        pvp::grab_break = [](uintptr_t c) { breaks++, broken = c; };
+        pvp::grab_start_fn = (uintptr_t)(pvp::GrabStartFn)[](uintptr_t, uintptr_t t, int kind) { starts += kind == pvp::KIND_TACKLE, started_on = t; };
+        pvp::send_now = [](uintptr_t o) { sends += o == (uintptr_t)survivor + 0x28; };
+        game::g.vt_player = 0x1234;
+        put(hunter, 0, (uintptr_t)0x1234), put(survivor, 0, (uintptr_t)0x1234);
+        put(hunter, 0xc88, (uintptr_t)hunter_grab), put(survivor, 0xc88, (uintptr_t)survivor_grab);
+        for (uint8_t* c : {hunter_grab, survivor_grab})
+            put(c, 0x248, (uintptr_t)1), put(c, 0x250, (uintptr_t)hunter), put(c, 0x270, (uintptr_t)survivor), put(c, 0x288, 7), put(c, 0x290, 2), put(c, 0x294, 1);
+        uintptr_t me = (uintptr_t)survivor, foe = (uintptr_t)hunter;
+        CHECK(!pvp::break_tackle(me, 10, 0.1f) && !breaks);
+        put(survivor_grab, 0x2a0, 0.15f);
+        CHECK(!pvp::break_tackle(foe, 10, 0.1f) && pvp::break_tackle(me, 10, 0.1f) && breaks == 1 && broken == (uintptr_t)hunter_grab && sends == 1 && survivor_grab[0x4b4] == 1);
+        CHECK(!pvp::break_tackle(me, 10.1, 0.1f));
+        pvp::forget_dodged(me, 10.5);
+        CHECK(survivor_grab[0x4b4] == 1);
+        pvp::forget_dodged(me, 11.1);
+        CHECK(!survivor_grab[0x4b4]);
+        pvp::tell_dodged(me, 20), pvp::tell_dodged(me, 20.5);
+        CHECK(survivor_grab[0x4b4] == 1 && sends == 2);
+        pvp::forget_dodged(me, 21.2);
+        CHECK(survivor_grab[0x4b4] == 1);
+        pvp::forget_dodged(me, 21.6);
+        CHECK(!survivor_grab[0x4b4]);
+        put(survivor_grab, 0x290, 1);
+        CHECK(!pvp::break_tackle(me, 30, 0.1f));
+        CHECK(pvp::tackle_again((uintptr_t)hunter_grab, foe, 40) && starts == 1 && started_on == me);
+        CHECK(pvp::tackle_again((uintptr_t)hunter_grab, foe, 40.3) && starts == 1);
+        CHECK(pvp::tackle_again((uintptr_t)hunter_grab, foe, 40.7) && starts == 2);
+        CHECK(!pvp::tackle_again((uintptr_t)hunter_grab, me, 50));
+        put(hunter_grab, 0x290, 1);
+        CHECK(!pvp::tackle_again((uintptr_t)hunter_grab, foe, 50) && starts == 2);
+        pvp::grab_break = kept_break, pvp::grab_start_fn = kept_start, game::g.vt_player = kept_vt, pvp::send_now = nullptr;
+        pvp::dodged_until = pvp::tackled_again_at = -1;
+    }
     {
         pvp::Shield none{}, all{true, true, true, true, true, true, true}, lock_only{false, false, false, true, false, false, false};
         CHECK(!pvp::refuse(pvp::EV_IMPALE, none) && pvp::refuse(pvp::EV_IMPALE, all) && pvp::refuse(pvp::EV_DROPKICK, all) && pvp::refuse(pvp::EV_DFA, all));
         CHECK(pvp::refuse(pvp::EV_TACKLE, lock_only) && !pvp::refuse(pvp::EV_POUNCE, lock_only) && !pvp::refuse(pvp::EV_CLAW, all) && !pvp::refuse(pvp::EV_DAMAGE, all));
-        CHECK(pvp::grab_event(2) == pvp::EV_POUNCE && pvp::grab_event(3) == pvp::EV_POUND && pvp::grab_event(4) == pvp::EV_DFA && pvp::grab_event(5) == pvp::EV_DROPKICK);
+        CHECK(pvp::grab_event(1) == pvp::EV_POUNCE && pvp::grab_event(2) == pvp::EV_TACKLE && pvp::grab_event(3) == pvp::EV_POUND && pvp::grab_event(4) == pvp::EV_DFA && pvp::grab_event(5) == pvp::EV_DROPKICK);
         auto kept = config::cfg;
         config::cfg = config::Config();
         config::cfg.pvp.evade[2] = config::EVADE_DODGE, config::cfg.pvp.kill_delay = 4.5f;

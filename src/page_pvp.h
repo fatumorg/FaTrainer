@@ -98,7 +98,6 @@ inline void evade_row(const char* cheat, int attack) {
 
 inline void evade_card() {
     begin_card("evade", "AUTO-EVADE");
-    note("With Lock the hunter's game still shows the attack landing.");
     evade_row("evade_tackle", config::EVADE_TACKLE);
     evade_row("evade_pounce", config::EVADE_POUNCE);
     evade_row("evade_pound", config::EVADE_POUND);
@@ -149,6 +148,7 @@ inline void zombie_page() {
     cheat_switch("z_cooldowns");
     cheat_switch("z_spits");
     cheat_switch("z_pound_hits");
+    cheat_switch("unevadeable");
     cheat_switch("z_camo");
     end_card();
     begin_card("reach", "ATTACK REACH");

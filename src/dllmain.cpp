@@ -446,6 +446,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (g_ready && (esp || cheats::players_wanted())) cheats::track_players();
     if (g_ready && !g_open) pvp::auto_evade();
     if (g_ready) pvp::auto_kill();
+    if (g_ready) pvp::forget_dodged(cheats::local_object(), cheats::now_seconds());
     if (g_ready) dlc::pause_timers();
     if (g_ready && !g_open && cheats::is_on("evade_spit"))
         cheats::dodge_spits(config::cfg.pvp.evade[config::EVADE_SPIT] == config::EVADE_LOCK, config::cfg.pvp.instant);
@@ -800,10 +801,12 @@ static void main_thread() {
          hook_state(pvp::spike_start_original, pvp::spike_start_fn), hook_state(pvp::spike_search_original, pvp::spike_search_fn),
          hook_state(pvp::slowmo_pick_original, pvp::slowmo_pick_fn), hook_state(pvp::grab_apply_original, pvp::grab_apply_fn),
          hook_state(pvp::knock_apply_original, pvp::knock_apply_fn));
+    logf("tackle dodge hooks: %s", pvp::install_breaks() ? "ok" : pvp::grab_break ? "unexpected code" : "not found");
     logf("survivor level: %s", cheats::keep_lowered_survivor() ? "kept when a save loads" : "raise check not found");
     logf("cheats: %s", cheats::describe().c_str());
     HMODULE engine = GetModuleHandleA("engine_x64_rwdi.dll");
     cheats::locate_engine(engine);
+    pvp::send_now = (pvp::SendNowFn)GetProcAddress(engine, "?ReplSendNow@IGSObject@@QEAAXXZ");
     {
         std::lock_guard<std::mutex> l(game::mx);
         logf("saved positions: %s", teleport::load_spots(teleport::spots_path()) ? "loaded" : "none yet");

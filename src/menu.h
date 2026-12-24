@@ -320,7 +320,6 @@ inline void toggle_pin(const std::string& id) {
     save_config();
 }
 
-// Right-click on the last item, also when it is disabled.
 inline void pin_menu(const std::string& id) {
     ImGui::PushID(id.c_str());
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup | ImGuiHoveredFlags_AllowWhenDisabled))
@@ -2681,7 +2680,7 @@ inline const Page PAGES[] = {
     {"survivor", "Survivor", "Your attacks, defenses and auto cheats as a survivor", survivor_page, always, "BE THE ZOMBIE",
      {"evade_tackle", "evade_pounce", "evade_pound", "evade_spit", "auto_flare", "one_hit_hunter", "h_dfa", "h_dfa_pull", "h_dfa_height", "h_dropkick", "h_dropkick_angle", "h_dropkick_height", "h_kicks", "h_melee", "h_recharge", "unspikeable", "spike_range", "spike_angle", "nests_loop", "anti_afk", "auto_kill"}},
     {"zombie", "Night Hunter", "Your abilities, attack reach and spit keys as the Night Hunter", zombie_page, always, "BE THE ZOMBIE",
-     {"z_energy", "z_uv", "z_cooldowns", "z_spits", "z_pound_hits", "z_camo", "z_pounce", "z_pound", "z_tackle", "z_claws", "z_spit", "undropkickable", "no_dfa", "unspikeable", "spike_range", "spike_angle", "anti_afk", "auto_kill"}},
+     {"z_energy", "z_uv", "z_cooldowns", "z_spits", "z_pound_hits", "unevadeable", "z_camo", "z_pounce", "z_pound", "z_tackle", "z_claws", "z_spit", "undropkickable", "no_dfa", "unspikeable", "spike_range", "spike_angle", "anti_afk", "auto_kill"}},
     {"dlc", "DLC Modes", "Harran Prison and The Bozak Horde", dlc_page, always, "MODES", {"prison_pause", "bozak_pause"}},
     {"visuals", "Visuals", "Player ESP, colors, HUD, field of view and glow", visuals_page, always, "LOOK", {}},
     {"texts", "Texts", "Game language and your own texts", texts_page, always, "LOOK", {}},
@@ -3582,8 +3581,6 @@ inline void load_fonts() {
     f_tile = brand::load_font(brand::HEADING, 28);
     f_brand = brand::load_font(brand::DISPLAY, 24);
     f_big = brand::load_font(brand::DISPLAY, 58);
-    // Fonts are drawn scaled: below 1 a dash is under a pixel tall and on a wrapped line can miss every pixel center.
-    // Half a texel of the transparent packing padding above and below keeps thin glyphs at least a pixel tall.
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     atlas->Build();
     float half_texel = 0.5f / atlas->TexHeight;

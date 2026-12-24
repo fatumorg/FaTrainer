@@ -60,18 +60,26 @@ const uint8_t KNOCK_APPLY_PROLOGUE[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89
 const int GRAB_ID = 0x288, MSG_ID = 0x40, MSG_KIND = 0x48, MSG_TARGET = 0x28;
 
 const char* const GRAB_START_CODE = "48 8B C4 55 48 8D 68 A8 48 81 EC 50 01 00 00 48 89 58 08 41 8B D8 48 89 70 10 48 8B F1 48 89 78 18 48 8D 4C 24 40 48 8B FA";
-const int KIND_POUNCE = 2, KIND_DROPKICK = 5;
+const int KIND_TACKLE = 2, KIND_DROPKICK = 5;
 using GrabStartFn = void(__fastcall*)(uintptr_t controller, uintptr_t target, int kind);
 
 inline Event grab_event(int kind) {
     switch (kind) {
-    case 1: case 2: return EV_POUNCE;
+    case 1: return EV_POUNCE;
+    case KIND_TACKLE: return EV_TACKLE;
     case 3: return EV_POUND;
     case 4: return EV_DFA;
-    case 5: return EV_DROPKICK;
+    case KIND_DROPKICK: return EV_DROPKICK;
     default: return EV_COUNT;
     }
 }
+
+const char* const DODGE_BREAK_CALL = "8B 81 98 02 00 00 C1 E8 02 A8 01 75 05 E8 ? ? ? ?";
+const char* const FLAG_BREAK_CALL = "48 8B 89 88 0C 00 00 E8 ? ? ? ? 40 F6 C5 08";
+const int DODGE_BREAK_AT = 13, FLAG_BREAK_AT = 7;
+const int GRAB_OWNER = 0x250, GRAB_TARGET = 0x270, GRAB_KIND = 0x290, GRAB_STATE = 0x294, DODGED = 0x4b4, STATE_CAUGHT = 1, NET_OBJECT = 0x28;
+using GrabBreakFn = void(__fastcall*)(uintptr_t controller);
+using SendNowFn = void (*)(uintptr_t net_object);
 
 const char* const SPIKE_START_CALL = "FF 50 20 44 8B C7 48 8B D3 48 8B 88 ? ? ? ? E8 ? ? ? ?";
 const int SPIKE_CONTROLLER_AT = 12, SPIKE_CALL_AT = 16;
@@ -100,7 +108,10 @@ inline uintptr_t slowmo_pick_fn = 0;
 inline SlowmoPickFn slowmo_pick_original = nullptr;
 using GrabApplyFn = uintptr_t(__fastcall*)(uintptr_t controller, uintptr_t message);
 using KnockApplyFn = uintptr_t(__fastcall*)(uintptr_t controller, uintptr_t attacker, uintptr_t message);
-inline uintptr_t grab_apply_fn = 0, knock_apply_fn = 0, grab_start_fn = 0;
+inline uintptr_t grab_apply_fn = 0, knock_apply_fn = 0, grab_start_fn = 0, dodge_break_call = 0, flag_break_call = 0;
+inline GrabBreakFn grab_break = nullptr;
+inline SendNowFn send_now = nullptr;
+inline bool breaks_hooked = false;
 inline GrabApplyFn grab_apply_original = nullptr;
 inline KnockApplyFn knock_apply_original = nullptr;
 
@@ -114,6 +125,11 @@ inline void locate(uintptr_t base) {
     if (auto grab = game::find_code(base, GRAB_APPLY_CODE, 2); grab.size() == 1) grab_apply_fn = grab[0];
     if (auto knock = game::find_code(base, KNOCK_APPLY_CODE, 2); knock.size() == 1) knock_apply_fn = knock[0];
     if (auto start = game::find_code(base, GRAB_START_CODE, 2); start.size() == 1) grab_start_fn = start[0];
+    auto dodge = game::find_code(base, DODGE_BREAK_CALL, 2), flag = game::find_code(base, FLAG_BREAK_CALL, 2);
+    if (dodge.size() != 1 || flag.size() != 1) return;
+    dodge_break_call = dodge[0] + DODGE_BREAK_AT, flag_break_call = flag[0] + FLAG_BREAK_AT;
+    grab_break = (GrabBreakFn)game::rip_target(dodge_break_call, 1, 5);
+    if ((uintptr_t)grab_break != game::rip_target(flag_break_call, 1, 5)) grab_break = nullptr;
 }
 
 const int32_t NO_TRAP = -1, STAND_IN_TRAP = 0, LAST_OBJECT_ID = 0x7ffff;
@@ -219,6 +235,7 @@ inline detect::Kind detect_kind(Event e) {
     case EV_DROPKICK: return detect::K_DROPKICK;
     case EV_DFA: return detect::K_DFA;
     case EV_POUNCE: return detect::K_POUNCE;
+    case EV_TACKLE: return detect::K_TACKLE;
     case EV_POUND: return detect::K_POUND;
     default: return detect::K_COUNT;
     }
@@ -237,11 +254,68 @@ inline void measure_grab(uintptr_t controller, uintptr_t message, uintptr_t me) 
     detect::players[owner].sample(k, d);
 }
 
+const double DODGED_HOLD = 1.0, AGAIN_GAP = 0.6, CATCH_WINDOW = 0.2;
+inline double dodged_until = -1, tackled_again_at = -1;
+
+inline void send_state(uintptr_t player) {
+    if (send_now) send_now(player + NET_OBJECT);
+}
+
+inline void tell_dodged(uintptr_t me, double now) {
+    uintptr_t own = game::rdv<uintptr_t>(me + GRAB_CONTROLLER);
+    if (!own) return;
+    bool told = game::rdv<uint8_t>(own + DODGED) != 0;
+    *(uint8_t*)(own + DODGED) = 1;
+    dodged_until = now + DODGED_HOLD;
+    if (!told) send_state(me);
+}
+
+inline void forget_dodged(uintptr_t me, double now) {
+    if (dodged_until < 0 || now < dodged_until) return;
+    dodged_until = -1;
+    if (uintptr_t own = me ? game::rdv<uintptr_t>(me + GRAB_CONTROLLER) : 0) *(uint8_t*)(own + DODGED) = 0;
+}
+
+inline bool break_tackle(uintptr_t me, double now, float reaction) {
+    uintptr_t own = me ? game::rdv<uintptr_t>(me + GRAB_CONTROLLER) : 0, hunter = own ? game::rdv<uintptr_t>(own + GRAB_OWNER) : 0;
+    if (!grab_break || !hunter || hunter == me || game::rdv<int>(own + GRAB_ID, -1) < 0 || game::rdv<int>(own + GRAB_KIND) != KIND_TACKLE ||
+        game::rdv<int>(own + GRAB_STATE) != STATE_CAUGHT || game::rdv<uint8_t>(own + DODGED) || game::rdv<float>(own + GRAB_TIME) < reaction)
+        return false;
+    uintptr_t theirs = game::rdv<uintptr_t>(hunter + GRAB_CONTROLLER);
+    if (!theirs) return false;
+    *(uint8_t*)(own + DODGED) = 1;
+    dodged_until = now + DODGED_HOLD;
+    grab_break(theirs);
+    send_state(me);
+    return true;
+}
+
+inline bool tackle_again(uintptr_t controller, uintptr_t me, double now) {
+    if (!grab_start_fn || !me || controller != game::rdv<uintptr_t>(me + GRAB_CONTROLLER) || game::rdv<int>(controller + GRAB_KIND) != KIND_TACKLE) return false;
+    uintptr_t target = game::rdv<uintptr_t>(controller + GRAB_TARGET);
+    if (!target || target == me || !cheats::alive(target)) return false;
+    if (now - tackled_again_at < AGAIN_GAP) return true;
+    tackled_again_at = now;
+    ((GrabStartFn)grab_start_fn)(controller, target, KIND_TACKLE);
+    cheats::logf_hook("pvp: a survivor dodged your tackle, tackled again");
+    return true;
+}
+
+inline void __fastcall grab_break_hook(uintptr_t controller) {
+    if (cheats::is_on("unevadeable") && tackle_again(controller, cheats::local_object(), cheats::now_seconds())) return;
+    grab_break(controller);
+}
+
+inline bool install_breaks() {
+    if (breaks_hooked || !grab_break) return breaks_hooked;
+    return breaks_hooked = game::redirect_call(dodge_break_call, (const void*)&grab_break_hook) && game::redirect_call(flag_break_call, (const void*)&grab_break_hook);
+}
+
 inline uintptr_t __fastcall grab_apply_hook(uintptr_t controller, uintptr_t message) {
     uintptr_t me = cheats::local_object();
     bool at_me = me && game::rdv<uintptr_t>(message + MSG_TARGET) == me;
     measure_grab(controller, message, me);
-    if (refuse_grab(controller, message, at_me, "grab")) return 0;
+    if (refuse_grab(controller, message, at_me, "grab")) return tell_dodged(me, cheats::now_seconds()), 0;
     if (at_me && grab_event(game::rdv<int>(message + MSG_KIND)) == EV_POUNCE && game::rdv<int>(message + MSG_ID, -1) != game::rdv<int>(controller + GRAB_ID, -1))
         pouncer = game::rdv<uintptr_t>(message + MSG_OWNER), pounced_at = cheats::now_seconds();
     return grab_apply_original(controller, message);
@@ -333,6 +407,8 @@ inline void auto_evade() {
     if (uv) track_flashlight();
     if (!tackle && !pound && !uv) return;
     double now = now_seconds();
+    if (tackle && side == SIDE_SURVIVOR && break_tackle(local_object(), now, std::min((float)reaction(config::cfg.pvp.instant), (float)CATCH_WINDOW)))
+        logf_hook("dodge: broke the hunter's tackle off");
     float m[16];
     Vec3 eye;
     if (side != SIDE_SURVIVOR || !view_matrix(m, &eye) || !std::isfinite(eye.x)) return;
@@ -420,8 +496,8 @@ inline bool impale(uintptr_t target) {
         std::lock_guard<std::mutex> l(kill_mx);
         kill_pending[target] = cheats::now_seconds() + KILL_PENDING_SECONDS;
     }
-    ((GrabStartFn)grab_start_fn)(controller, target, cheats::side == cheats::SIDE_HUNTER ? KIND_POUNCE : KIND_DROPKICK);
-    cheats::logf_hook("pvp: auto-kill started a %s on a player %.0f m away", cheats::side == cheats::SIDE_HUNTER ? "pounce" : "dropkick",
+    ((GrabStartFn)grab_start_fn)(controller, target, cheats::side == cheats::SIDE_HUNTER ? KIND_TACKLE : KIND_DROPKICK);
+    cheats::logf_hook("pvp: auto-kill started a %s on a player %.0f m away", cheats::side == cheats::SIDE_HUNTER ? "tackle" : "dropkick",
                       cheats::distance(cheats::player_position(), [&] { cheats::Vec3 p{}; cheats::position_of(target + game::g.player_control, &p); return p; }()));
     return true;
 }
