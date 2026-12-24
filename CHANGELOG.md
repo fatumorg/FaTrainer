@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b27
+
+Lobby Update
+
+- Fixed: "Hold X to respawn near other players" showed a controller button on keyboard. It now shows Space, the key the game uses to end the wait while that text is on screen.
+- Fixed: "Receive invites" in the lobby no longer shows the controller's X on keyboard, where you click it. With a controller both texts keep the X.
+- This is a beta build. These changes were checked by the self test and against the game's files, not yet in a running session.
+
 ## 3.0 b26
 
 Lobby Update
