@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0 b28
+
+Lobby Update
+
+- Fixed: crashes after Item Dupe copied a weapon with upgrades (`gamedll+6e21a8` when you drop the copy, `gamedll+c38ea8` when the game saves). The copy pointed at the upgrade list of the dropped weapon, which the game had already freed. The copy now gets its own list and keeps its upgrades.
+- New: a melee weapon with raised damage keeps it when you drop it for another player, also when they play without FaTrainer. Their game takes the damage from the closest melee weapon it knows, so the limit is 1500 before upgrades. Knockback and durability follow that weapon too. Critical hits, reach, stamina and lowered damage do not carry over, and neither do weapons whose damage the game ties to the player's level.
+- Fixed: changing upgrades or the mod of a weapon no longer drops the stats it took over from another weapon.
+- This is a beta build. These changes were checked by the self test and against the game's files, not yet in a running session.
+
 ## 3.0 b27
 
 Lobby Update
