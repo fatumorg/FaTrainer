@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0 b29
+
+Lobby Update
+
+- New: Player PvP in the Lobby, under Session settings. The host turns it on or off, and survivors can hurt each other while it is on. It uses the game's own PvP switch, which should reach players without FaTrainer too. It is off every time you start the game.
+- This is a beta build. This change was checked by the self test and against the game's files, not yet in a session with another player.
+
 ## 3.0 b28
 
 Lobby Update
