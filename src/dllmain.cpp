@@ -794,6 +794,8 @@ static void main_thread() {
     logf("settings cache hook: %s", cheats::install_cache_hook() ? "ok" : cheats::cache_get_fn ? "unexpected code, skipped" : "not found");
     logf("kick filter hook: %s", cheats::install_grab_filter_hook() ? "ok" : "not found");
     logf("melee reach hook: %s", cheats::install_melee_reach_hook() ? "ok" : "not found");
+    if (auto drop = game::find_code((uintptr_t)gamedll, cheats::DROP_ITEM_CODE, 2); drop.size() == 1) cheats::drop_item_fn = drop[0];
+    logf("dropped item hook: %s", cheats::install_drop_item_hook() ? "ok" : cheats::drop_item_fn ? "unexpected code" : "not found");
     pvp::locate((uintptr_t)gamedll);
     lobby::locate((uintptr_t)gamedll);
     bool spikes_hooked = pvp::install();

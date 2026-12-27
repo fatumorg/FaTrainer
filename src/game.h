@@ -436,7 +436,7 @@ inline bool set_rarity(uintptr_t item, uintptr_t desc, int r) {
     if (!own_rarity(c)) ok = has_stat(ST_Color) && set_stat(desc, ST_Color, (float)r) && ok;
     return ok;
 }
-const int ITEM_CONTEXT_OBJECT = 0x58, CONTEXT_SIZE = 0x78, CONTEXT_DESC = 0x08, CONTEXT_WORD = 0x10, CONTEXT_REBUILT_FROM = 0x14;
+const int ITEM_CONTEXT_OBJECT = 0x58, CONTEXT_SIZE = 0x78, CONTEXT_DESC = 0x08, CONTEXT_WORD = 0x10, CONTEXT_REBUILT_FROM = 0x14, CONTEXT_BASE = 0x18;
 const int CONTEXT_MOD = 0x20, CONTEXT_BLUEPRINT = 0x28, CONTEXT_PARTS = 0x30, CONTEXT_PART_COUNT = 0x38, MAX_UPGRADES = 4;
 struct TtlVector { uintptr_t* data; uint32_t size, capacity; };
 using ContextCtorFn = uintptr_t(__fastcall*)(void* self, uintptr_t desc, uint32_t word, uintptr_t mod, uintptr_t blueprint, const TtlVector* parts);
@@ -471,7 +471,7 @@ inline bool rebuild_item(uintptr_t item, uintptr_t mod, std::vector<uintptr_t> p
     ((ContextCtorFn)g.context_ctor)(fresh, desc, rdv<uint32_t>(ctx + CONTEXT_WORD), mod, rdv<uintptr_t>(ctx + CONTEXT_BLUEPRINT), &list);
     uintptr_t got;
     memcpy(&got, fresh + CONTEXT_MOD, sizeof got);
-    if (got != mod) return false;
+    if (got != mod || !rd(ctx + CONTEXT_BASE, fresh + CONTEXT_BASE, sizeof(uintptr_t))) return false;
     return wr_bytes(ctx + CONTEXT_REBUILT_FROM, fresh + CONTEXT_REBUILT_FROM, CONTEXT_SIZE - CONTEXT_REBUILT_FROM);
 }
 

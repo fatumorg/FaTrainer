@@ -966,6 +966,8 @@ inline void editor_popup() {
     editor_extras();
     if (rows.empty()) note("No editable stats found for this item. Press Refresh after loading your save and check fatrainer.log.");
     else note("Stat edits and upgrade slots change every item of this type and come back each time you start the game. Rarity, upgrades and the mod change only this one.");
+    if (g_edit_info && g_edit_info->melee && has_own_stat(ST_Damage))
+        note("Drop a melee weapon and other players keep its raised damage without FaTrainer, up to 1500 before upgrades. Critical hits, reach and stamina go back to the game's values for them.");
     ImGui::EndChild();
     ImGui::Dummy({0, S(4)});
     bool any = config::cfg.weapon_edits.count(g_edit_id) > 0;

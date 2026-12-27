@@ -1815,6 +1815,93 @@ inline void apply_weapon_edits() {
     }
 }
 
+const int DATA_CONTEXT = 0x18, DATA_CURRENT_CONDITION = 0x04, DATA_BASE = DATA_CONTEXT + game::CONTEXT_BASE, DATA_BASE_ID = 0x90;
+const int DESC_ID = 0x58, DESC_FLAGS = 0x2ee, DESC_LEVEL_DAMAGE = 0x10;
+const char* const DROP_ITEM_CODE = "48 8B C4 48 89 58 10 48 89 70 18 48 89 78 20 55 41 54 41 56 48 8D A8 18 FF FF FF 48 81 EC D0 01 00 00 0F 29 70 D8 48 8B DA";
+const uint8_t DROP_ITEM_PROLOGUE[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x70, 0x18, 0x48, 0x89, 0x78, 0x20};
+using DropItemFn = uintptr_t(__fastcall*)(uintptr_t data, uintptr_t owner, int reason);
+inline uintptr_t drop_item_fn = 0;
+inline DropItemFn drop_item_original = nullptr;
+
+struct CarriedEdit { uintptr_t base; float damage, base_damage, condition, base_condition; };
+inline std::mutex carried_mx;
+inline std::map<uintptr_t, CarriedEdit> carried_edits;
+
+inline float ratio_gap(float a, float b) { return std::fabs(std::log(std::max(a, 0.01f) / std::max(b, 0.01f))); }
+
+inline CarriedEdit pick_carrier(uintptr_t desc) {
+    const ItemInfo* own = game::str_at(rdv<uintptr_t>(desc + g.desc_name));
+    if (!own || !own->melee || rdv<uint8_t>(desc + DESC_FLAGS) & DESC_LEVEL_DAMAGE) return {};
+    auto stock = [](const ItemInfo* info, int stat) { return std::isfinite(info->st[stat]) ? info->st[stat] : 0.0f; };
+    auto wanted = [&](int stat) {
+        auto it = g.stat_overrides.find({desc, stat});
+        return it != g.stat_overrides.end() ? it->second : stock(own, stat);
+    };
+    float damage = wanted(ST_Damage), force = wanted(ST_Force), condition = wanted(ST_Condition);
+    const float DAMAGE_WEIGHT = 16;
+    auto gap = [&](const ItemInfo* base) {
+        return DAMAGE_WEIGHT * ratio_gap(std::max(stock(own, ST_Damage), stock(base, ST_Damage)), damage) +
+               ratio_gap(std::max(stock(own, ST_Force), stock(base, ST_Force)), force) + ratio_gap(stock(base, ST_Condition), condition);
+    };
+    CarriedEdit best{};
+    float least = gap(own);
+    for (auto& [id, d] : g.descs) {
+        const ItemInfo* info = game::lookup(id.c_str());
+        if (d == desc || !info || !info->melee || !(stock(info, ST_Damage) > 0) || !(stock(info, ST_Condition) > 0)) continue;
+        if (rdv<uintptr_t>(d) != rdv<uintptr_t>(desc) || !game::holds_item(d, info)) continue;
+        float off = gap(info);
+        if (off < least) least = off, best = {d, damage, stock(info, ST_Damage), condition, stock(info, ST_Condition)};
+    }
+    return best;
+}
+
+inline void plan_carried_edits() {
+    static std::map<std::pair<uintptr_t, int>, float> planned;
+    if (planned == g.stat_overrides) return;
+    planned = g.stat_overrides;
+    std::map<uintptr_t, CarriedEdit> plan;
+    for (auto& [key, value] : planned) {
+        auto [desc, stat] = key;
+        if ((stat != ST_Damage && stat != ST_Force && stat != ST_Condition) || plan.count(desc) || !game::desc_alive(desc)) continue;
+        if (CarriedEdit c = pick_carrier(desc); c.base) plan[desc] = c;
+    }
+    std::lock_guard<std::mutex> l(carried_mx);
+    carried_edits.swap(plan);
+}
+
+inline CarriedEdit carrier_for(uintptr_t data) {
+    std::lock_guard<std::mutex> l(carried_mx);
+    auto it = carried_edits.find(rdv<uintptr_t>(data + DATA_CONTEXT + game::CONTEXT_DESC));
+    if (it == carried_edits.end() || !game::desc_alive(it->second.base)) return {};
+    uintptr_t had = rdv<uintptr_t>(data + DATA_BASE);
+    const ItemInfo* info = had ? game::str_at(rdv<uintptr_t>(had + g.desc_name)) : nullptr;
+    return info && info->st[ST_Damage] >= it->second.base_damage ? CarriedEdit{} : it->second;
+}
+
+inline uintptr_t __fastcall drop_item_hook(uintptr_t data, uintptr_t owner, int reason) {
+    CarriedEdit c = carrier_for(data);
+    if (!c.base) return drop_item_original(data, owner, reason);
+    uintptr_t base = rdv<uintptr_t>(data + DATA_BASE);
+    uint32_t base_id = rdv<uint32_t>(data + DATA_BASE_ID);
+    float condition = rdv<float>(data + DATA_CURRENT_CONDITION);
+    wr<uintptr_t>(data + DATA_BASE, c.base);
+    wr<uint32_t>(data + DATA_BASE_ID, rdv<uint32_t>(c.base + DESC_ID));
+    if (c.condition > 0) wr<float>(data + DATA_CURRENT_CONDITION, std::max(condition, condition / c.condition * c.base_condition));
+    uintptr_t dropped = drop_item_original(data, owner, reason);
+    wr<uintptr_t>(data + DATA_BASE, base);
+    wr<uint32_t>(data + DATA_BASE_ID, base_id);
+    wr<float>(data + DATA_CURRENT_CONDITION, condition);
+    const ItemInfo* info = game::str_at(rdv<uintptr_t>(c.base + g.desc_name));
+    logf_hook("drop: edited weapon carries the stats of %s for other players, damage %g of %g", info ? info->id : "?", c.base_damage, c.damage);
+    return dropped;
+}
+
+inline bool install_drop_item_hook() {
+    if (!drop_item_original && drop_item_fn)
+        drop_item_original = (DropItemFn)game::detour(drop_item_fn, DROP_ITEM_PROLOGUE, sizeof DROP_ITEM_PROLOGUE, (const void*)&drop_item_hook);
+    return drop_item_original;
+}
+
 inline void keep_durability(bool on) {
     if (!on) return condition_floor.clear();
     std::map<uintptr_t, float> kept;
@@ -2539,11 +2626,11 @@ inline BYTE dodge_key(const float m[16], Vec3 away, Vec3 flight) {
     return best && !input::held(best) ? best : 0;
 }
 
-const size_t ITEM_DATA = 0x40, ITEM_DATA_SIZE = 0xC0, DATA_COUNT = 0x00, DATA_CONDITION = 0x04, DATA_DESC = 0x20, DATA_UPGRADE = 0x60;
+const size_t ITEM_DATA = 0x40, ITEM_DATA_SIZE = 0xC0, DATA_COUNT = 0x00, DATA_CONDITION = 0x04, DATA_DESC = 0x20, DATA_PARTS = 0x48, DATA_PARTS_SIZE = 0x08, DATA_MERGED_PARTS = 0x60;
 const size_t DROPPED_SPAN = 0x800;
 const float DROP_RADIUS = 8.0f;
 const DWORD DROP_WAIT_MS = 2000;
-struct HeldItem { std::array<uint8_t, ITEM_DATA_SIZE> data; };
+struct HeldItem { std::array<uint8_t, ITEM_DATA_SIZE> data; game::ItemMods mods; };
 struct PendingDrop { uintptr_t item, desc; HeldItem held; std::set<uintptr_t> before; DWORD at; bool whole; };
 inline std::unordered_map<uintptr_t, HeldItem> held_items;
 inline std::map<uintptr_t, int> held_elsewhere;
@@ -2580,23 +2667,21 @@ inline const char* desc_id(uintptr_t desc) {
     return info ? info->id : "an item";
 }
 
-inline bool known_desc(uintptr_t desc) {
-    for (auto& [id, d] : g.descs)
-        if (d == desc) return true;
-    return false;
-}
-
 inline bool duplicate_into(uintptr_t inv, const HeldItem& held) {
     std::array<uint8_t, ITEM_DATA_SIZE> data = held.data;
-    uintptr_t upgrade;
-    memcpy(&upgrade, data.data() + DATA_UPGRADE, sizeof upgrade);
-    if (upgrade && !known_desc(upgrade)) upgrade = 0, memcpy(data.data() + DATA_UPGRADE, &upgrade, sizeof upgrade);
+    memset(data.data() + DATA_PARTS, 0, sizeof(uintptr_t) + DATA_PARTS_SIZE);
+    memset(data.data() + DATA_MERGED_PARTS, 0, sizeof(uintptr_t));
     auto add = (game::AddItemFn)rdv<uintptr_t>(rdv<uintptr_t>(inv) + 6 * 8);
     if (!add) return false;
-    size_t before = items_present(inv).size();
+    auto before = items_present(inv);
     add(inv, data.data(), 0, false);
-    if (items_present(inv).size() == before) add(inv, data.data(), 0, true);
-    return items_present(inv).size() != before;
+    if (items_present(inv).size() == before.size()) add(inv, data.data(), 0, true);
+    auto after = items_present(inv);
+    for (uintptr_t item : after)
+        if (!before.count(item) && std::any_of(held.mods.parts.begin(), held.mods.parts.end(), [](uintptr_t p) { return p != 0; }) &&
+            !game::rebuild_item(item, held.mods.mod, held.mods.parts))
+            logf_hook("dupe: the copy lost its upgrades");
+    return after.size() != before.size();
 }
 
 inline bool holds_pointer(uintptr_t object, uintptr_t a, uintptr_t b) {
@@ -2674,7 +2759,7 @@ inline void dupe_drops(bool on) {
     held_items.clear();
     for (uintptr_t addr : items_present(backpack)) {
         HeldItem h;
-        if (rd(addr + ITEM_DATA, h.data.data(), ITEM_DATA_SIZE)) held_items.emplace(addr, h);
+        if (rd(addr + ITEM_DATA, h.data.data(), ITEM_DATA_SIZE)) h.mods = game::item_mods(addr), held_items.emplace(addr, h);
     }
     held_elsewhere = std::move(elsewhere), held_money = money;
 }
@@ -2992,6 +3077,7 @@ inline void tick() {
     if (alive(player)) {
         apply_weapon_edits();
         game::reapply_stats();
+        plan_carried_edits();
         keep_stacks(is_on("ammo"), is_on("supplies"));
         keep_durability(is_on("durability"));
         if (is_on("no_reload") && rdv<uintptr_t>(player) == g.vt_player) fill_magazines(player);

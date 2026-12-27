@@ -31,10 +31,19 @@ static void __fastcall fake_add(uintptr_t inv, void* data, int, bool) {
     uintptr_t arr = game::rdv<uintptr_t>(inv + 0x40);
     uint32_t n = game::rdv<uint32_t>(inv + 0x48);
     uintptr_t it = w.alloc(0x100);
-    w.put<int>(it + 0x40, count);
-    w.put<uintptr_t>(it + 0x60, desc);
+    memcpy((void*)(it + 0x40), data, 0xC0);
     w.put<uintptr_t>(arr + n * 8, it);
     w.put<uint32_t>(inv + 0x48, n + 1);
+}
+
+static uintptr_t dropped_base = 0;
+static uint32_t dropped_base_id = 0;
+static float dropped_condition = 0;
+static uintptr_t __fastcall fake_drop(uintptr_t data, uintptr_t, int) {
+    dropped_base = game::rdv<uintptr_t>(data + cheats::DATA_BASE);
+    dropped_base_id = game::rdv<uint32_t>(data + cheats::DATA_BASE_ID);
+    dropped_condition = game::rdv<float>(data + cheats::DATA_CURRENT_CONDITION);
+    return 0x77;
 }
 
 static void erase_item(uintptr_t inv, uintptr_t item) {
@@ -1358,6 +1367,65 @@ int main(int argc, char** argv) {
         fake_random_mod = mod;
         CHECK(!game::rebuild_item(item, 0, {}) && game::item_mods(item).parts.size() == 4);
         fake_random_mod = 0;
+        {
+            uintptr_t original = w.item("Melee_MacheteAGen", 1), octx = original + game::ITEM_CONTEXT_OBJECT, parts = w.alloc(16), base = w.desc["Melee_PipeAGen"];
+            w.put<uintptr_t>(parts, king), w.put<uintptr_t>(parts + 8, dam);
+            w.put<uintptr_t>(octx + game::CONTEXT_PARTS, parts), w.put<uint32_t>(octx + game::CONTEXT_PART_COUNT, 2);
+            w.put<uintptr_t>(octx + game::CONTEXT_MOD, mod), w.put<uintptr_t>(octx + game::CONTEXT_BASE, base);
+            w.put<uintptr_t>(octx + 0x48, 0xdead0000);
+            cheats::HeldItem held;
+            CHECK(game::rd(original + cheats::ITEM_DATA, held.data.data(), cheats::ITEM_DATA_SIZE));
+            held.mods = game::item_mods(original);
+            memset((void*)parts, 0x33, 16);
+            uintptr_t pack_vt = w.alloc(8 * 8), pack = w.alloc(0x80);
+            w.put<uintptr_t>(pack_vt + 6 * 8, (uintptr_t)&fake_add), w.put<uintptr_t>(pack, pack_vt), w.put<uintptr_t>(pack + 0x40, w.alloc(8 * 8));
+            CHECK(cheats::duplicate_into(pack, held));
+            uintptr_t copy = game::rdv<uintptr_t>(game::rdv<uintptr_t>(pack + 0x40));
+            auto kept = game::item_mods(copy);
+            CHECK(kept.mod == mod && kept.parts == std::vector<uintptr_t>({king, dam}));
+            CHECK(game::rdv<uintptr_t>(copy + game::ITEM_CONTEXT_OBJECT + game::CONTEXT_BASE) == base);
+            game::g.context_ctor = 0;
+            CHECK(cheats::duplicate_into(pack, held));
+            copy = game::rdv<uintptr_t>(game::rdv<uintptr_t>(pack + 0x40) + 8);
+            CHECK(game::item_mods(copy).parts.empty() && !game::rdv<uintptr_t>(copy + game::ITEM_CONTEXT_OBJECT + 0x48));
+        }
+        {
+            uintptr_t pipe = w.desc["Melee_PipeAGen"], strongest = w.desc["HRBigHammerLegendary_R13_SHOP"];
+            auto saved_overrides = game::g.stat_overrides;
+            uintptr_t dropped = w.item("Melee_PipeAGen", 1), data = dropped + cheats::ITEM_DATA;
+            float full = game::lookup("Melee_PipeAGen")->st[ST_Condition];
+            w.put<float>(data + cheats::DATA_CURRENT_CONDITION, full / 2);
+            cheats::drop_item_original = &fake_drop;
+            game::g.stat_overrides.clear();
+            cheats::plan_carried_edits();
+            CHECK(cheats::drop_item_hook(data, 0, 1) == 0x77 && !dropped_base);
+            game::g.stat_overrides[{pipe, ST_Damage}] = 12800;
+            for (auto& [id, d] : w.desc) w.put<uint32_t>(d + cheats::DESC_ID, 0x20000 | (uint32_t)(d >> 4 & 0xffff));
+            cheats::plan_carried_edits();
+            CHECK(cheats::drop_item_hook(data, 0, 1) == 0x77 && dropped_base);
+            const ItemInfo* carrier = game::str_at(game::rdv<uintptr_t>(dropped_base + game::g.desc_name));
+            CHECK(carrier && carrier->melee && carrier->st[ST_Damage] == game::lookup("HRBigHammerLegendary_R13_SHOP")->st[ST_Damage] && strongest);
+            CHECK(dropped_base_id == game::rdv<uint32_t>(dropped_base + cheats::DESC_ID) && dropped_condition >= full / 2);
+            CHECK(!game::rdv<uintptr_t>(data + cheats::DATA_BASE) && !game::rdv<uint32_t>(data + cheats::DATA_BASE_ID));
+            CHECK(game::rdv<float>(data + cheats::DATA_CURRENT_CONDITION) == full / 2);
+            game::g.stat_overrides[{pipe, ST_Damage}] = 1;
+            cheats::plan_carried_edits();
+            cheats::drop_item_hook(data, 0, 1);
+            CHECK(!dropped_base || game::str_at(game::rdv<uintptr_t>(dropped_base + game::g.desc_name))->st[ST_Damage] <= game::lookup("Melee_PipeAGen")->st[ST_Damage]);
+            game::g.stat_overrides[{pipe, ST_Damage}] = 300;
+            cheats::plan_carried_edits();
+            cheats::drop_item_hook(data, 0, 1);
+            CHECK(dropped_base && std::fabs(game::str_at(game::rdv<uintptr_t>(dropped_base + game::g.desc_name))->st[ST_Damage] - 300) <= 30);
+            w.put<uint8_t>(pipe + cheats::DESC_FLAGS, cheats::DESC_LEVEL_DAMAGE);
+            game::g.stat_overrides[{pipe, ST_Damage}] = 301;
+            cheats::plan_carried_edits();
+            cheats::drop_item_hook(data, 0, 1);
+            CHECK(!dropped_base);
+            w.put<uint8_t>(pipe + cheats::DESC_FLAGS, 0);
+            game::g.stat_overrides = saved_overrides;
+            cheats::plan_carried_edits();
+            cheats::drop_item_original = nullptr;
+        }
         game::g.context_ctor = 0;
         CHECK(!game::rebuild_item(item, mod, {}));
         game::g.context_ctor = saved_ctor;
@@ -2472,6 +2540,8 @@ int main(int argc, char** argv) {
         engine_path = engine_path.substr(0, engine_path.find_last_of("\\/") + 1) + "engine_x64_rwdi.dll";
         HMODULE engine = LoadLibraryExA(engine_path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
         CHECK(game::find_code((uintptr_t)engine, visuals::TEXT_INSERT_CALL, 2).size() == 1);
+        auto drop_item = game::find_code((uintptr_t)GetModuleHandleA("gamedll_x64_rwdi.dll"), cheats::DROP_ITEM_CODE, 2);
+        CHECK(drop_item.size() == 1 && !memcmp((const void*)drop_item[0], cheats::DROP_ITEM_PROLOGUE, sizeof cheats::DROP_ITEM_PROLOGUE));
         {
             uint8_t* code = nullptr;
             for (uintptr_t at = ((uintptr_t)&fake_seven & ~(uintptr_t)0xffff) - 0x10000; !code && (uintptr_t)&fake_seven - at < 0x70000000; at -= 0x10000)
