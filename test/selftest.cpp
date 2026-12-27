@@ -1236,6 +1236,10 @@ int main(int argc, char** argv) {
             VirtualFree(code, 0, MEM_RELEASE);
         }
         CHECK((uintptr_t)lobby::can_change_fn == game::g.base + 0x91e1a0 && lobby::vt_settings == game::g.base + 0x14b8b30);
+        CHECK(lobby::pvp_field == 0x8f8 && lobby::vt_level && !lobby::pvp_flag());
+        CHECK(lobby::pvp_step(true, true, false, false) == lobby::PVP_SET && lobby::pvp_step(true, true, true, true) == lobby::PVP_KEEP);
+        CHECK(lobby::pvp_step(true, false, true, true) == lobby::PVP_CLEAR && lobby::pvp_step(true, false, false, true) == lobby::PVP_KEEP);
+        CHECK(lobby::pvp_step(false, true, false, false) == lobby::PVP_KEEP && lobby::pvp_step(false, false, true, true) == lobby::PVP_KEEP);
         lobby::Session session;
         CHECK(!lobby::read_session(session) && !lobby::write_setting(lobby::VISIBILITY, 4) && !lobby::can_change);
         CHECK(lobby::valid_setting(lobby::PLAYERS, lobby::COOPS) && !lobby::valid_setting(lobby::PLAYERS, 0) && !lobby::valid_setting(lobby::DIFFICULTY, 1) && !lobby::valid_setting(lobby::VISIBILITY, 5));

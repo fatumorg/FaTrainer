@@ -171,6 +171,11 @@ inline void session_settings_card() {
     bool locked = !lobby::can_change;
     if (locked) note("Only the host can change these.");
     ImGui::BeginDisabled(locked);
+    if (lobby::pvp_flag()) {
+        bool pvp_on = locked ? lobby::pvp_on() : lobby::pvp_wanted.load();
+        if (switch_row("Player PvP", "Survivors in your game can hurt each other", pvp_on))
+            lobby::pvp_wanted = pvp_on, toast(pvp_on ? "Player PvP on" : "Player PvP off");
+    }
     session_setting("visibility", "Game visibility", "Who can join your game", lobby::VISIBILITY, s.visibility, visibility);
     session_setting("coops", "Human co-ops", "Whether survivors can join your game", lobby::PLAYERS, s.players, coops);
     session_setting("invasion", "Zombie invasion", "When a Night Hunter can invade", lobby::INVASION, s.invasion, invasion);

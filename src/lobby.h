@@ -155,6 +155,11 @@ const int VISIBILITY = 0x10, DIFFICULTY = 0x1c, PLAYERS = 0x20, INVASION = 0x28,
 const int MARK_CHANGED_SLOT = 3, SETTING_CHANGED_SLOT = 0x7d0 / 8, UPDATE_LOBBY_SLOT = 0x9d0 / 8;
 const int NO_COOPS = 2, COOPS = 3;
 const char* const CAN_CHANGE_CODE = "48 83 EC 28 48 8B 0D ? ? ? ? 48 8B 81 40 05 00 00 48 85 C0 75 07 B0 01";
+const char* const SET_PVP_CODE = "0F B6 86 95 00 00 00 48 8B 74 24 60 88 83 ? ? ? ? 48 8B 5C 24 58";
+const int SET_PVP_FIELD_AT = 14, LEVEL_OBJECT = 0x9d8;
+inline int pvp_field = -1;
+inline uintptr_t vt_level = 0;
+inline std::atomic<bool> pvp_wanted{false};
 inline uintptr_t vt_settings = 0;
 inline bool(__fastcall* can_change_fn)() = nullptr;
 inline std::atomic<bool> can_change{false};
@@ -164,6 +169,8 @@ struct Session { int visibility, difficulty, players, invasion, frequency; };
 inline void locate(uintptr_t base) {
     vt_settings = game::find_vtable(base, "LobbySettings");
     if (auto hits = game::find_code(base, CAN_CHANGE_CODE, 2); hits.size() == 1) can_change_fn = (bool(__fastcall*)())hits[0];
+    vt_level = game::find_vtable(base, "LevelDI");
+    if (auto hits = game::find_code(base, SET_PVP_CODE, 2); hits.size() == 1) pvp_field = game::rdv<int32_t>(hits[0] + SET_PVP_FIELD_AT, -1);
 }
 
 inline bool valid_setting(int field, int value) {
@@ -206,6 +213,38 @@ inline bool write_setting(int field, int value) {
     call(session, UPDATE_LOBBY_SLOT);
     cheats::logf_hook("lobby: session setting +%x set to %d", field, value);
     return true;
+}
+
+inline uintptr_t pvp_flag() {
+    uintptr_t logical = cheats::logical_level(), level = logical ? game::rdv<uintptr_t>(logical + LEVEL_OBJECT) : 0;
+    return level && vt_level && pvp_field > 0 && game::rdv<uintptr_t>(level) == vt_level ? level + pvp_field : 0;
+}
+
+inline bool pvp_on() {
+    uintptr_t flag = pvp_flag();
+    return flag && game::rdv<uint8_t>(flag);
+}
+
+enum PvpStep { PVP_KEEP, PVP_SET, PVP_CLEAR };
+
+inline PvpStep pvp_step(bool host, bool wanted, bool ours, bool on) {
+    if (!host || wanted == on) return PVP_KEEP;
+    return wanted ? PVP_SET : ours ? PVP_CLEAR : PVP_KEEP;
+}
+
+inline void apply_pvp() {
+    static bool ours = false;
+    if (!pvp_wanted && !ours) return;
+    uintptr_t flag = pvp_flag();
+    if (!flag) return;
+    Session s;
+    bool host = can_change_fn && read_session(s) && can_change_fn();
+    PvpStep step = pvp_step(host, pvp_wanted, ours, game::rdv<uint8_t>(flag));
+    if (step != PVP_KEEP) {
+        game::wr<uint8_t>(flag, step == PVP_SET);
+        cheats::logf_hook("lobby: player pvp %s", step == PVP_SET ? "on" : "off");
+    }
+    ours = host && pvp_wanted;
 }
 
 }

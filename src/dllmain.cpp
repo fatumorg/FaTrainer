@@ -446,6 +446,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (g_ready && (esp || cheats::players_wanted())) cheats::track_players();
     if (g_ready && !g_open) pvp::auto_evade();
     if (g_ready) pvp::auto_kill();
+    if (g_ready) lobby::apply_pvp();
     if (g_ready) pvp::forget_dodged(cheats::local_object(), cheats::now_seconds());
     if (g_ready) dlc::pause_timers();
     if (g_ready && !g_open && cheats::is_on("evade_spit"))
