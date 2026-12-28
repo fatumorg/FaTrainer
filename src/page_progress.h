@@ -34,9 +34,9 @@ inline void missions_card(const std::vector<progress::Quest>& quests) {
     begin_card("missions", "MISSIONS");
     segmented("which", TABS, 2, finished, ImGui::GetContentRegionAvail().x);
     search_box("##mission", "Search missions...", filter, sizeof filter);
-    note("Go back restarts a mission from its beginning and takes you there. Every mission that follows from it has to be played again. Your save is first copied to fatrainer_saves in the game folder. Works when you are the host.");
+    note("Go takes you to the beginning of a mission, on any map. Every mission that follows from it has to be played again. Going to a mission you have not started marks the ones before it as finished. Your save is first copied to fatrainer_saves in the game folder. Works when you are the host.");
     std::string f = lower(filter);
-    float button = text_fit(S(90), {"Go back", "Sure?"});
+    float button = text_fit(S(90), {"Go", "Sure?"});
     int shown = 0, story = -1;
     for (auto& q : quests) {
         if ((q.state == progress::DONE) != (finished == 1) || (!f.empty() && lower(q.title + " " + q.id).find(f) == std::string::npos)) continue;
@@ -50,18 +50,71 @@ inline void missions_card(const std::vector<progress::Quest>& quests) {
         ImGui::PopTextWrapPos();
         label((q.state == progress::ACTIVE ? "In progress, " + q.id : q.id).c_str());
         ImGui::EndGroup();
-        if (q.state != progress::NOT_STARTED) {
-            ImGui::SameLine();
-            ImGui::SetCursorPosX(right - button);
-            bool asked = sure == q.id;
-            if (asked ? accent_button("Sure?", {button, 0}) : ImGui::Button("Go back", {button, 0})) {
-                if (asked) on_game_thread([id = q.id] { toast(progress::go_back(id)); progress::refresh(); });
-                sure = asked ? "" : q.id;
-            }
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(right - button);
+        bool asked = sure == q.id;
+        if (asked ? accent_button("Sure?", {button, 0}) : ImGui::Button("Go", {button, 0})) {
+            if (asked) on_game_thread([id = q.id] { toast(progress::go_to_mission(id)); progress::refresh(); });
+            sure = asked ? "" : q.id;
         }
         ImGui::PopID();
     }
     if (!shown) empty_state(quests.empty() ? "Load into your game to see its missions." : "Nothing here.");
+    end_card();
+}
+
+inline void go_to_place(const ItemPlace* p) {
+    on_game_thread([p] {
+        std::lock_guard<std::mutex> l(game::mx);
+        cheats::Vec3 at{p->x, p->y, p->z};
+        teleport::land(at, true);
+        cheats::teleport(at);
+    });
+}
+
+inline void missing_row(const progress::Missing& m, const std::string& level, cheats::Vec3 me) {
+    float button = S(90), right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    const ItemPlace* here = progress::nearest_place(m.id, level, me);
+    auto& places = progress::places_of(m.id);
+    ImGui::PushID(m.id);
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(right - button - S(12));
+    ImGui::TextUnformatted(m.name.c_str());
+    ImGui::PopTextWrapPos();
+    label((here ? teleport::distance_text(me, {here->x, here->y, here->z}) : places.empty() ? "No fixed place" : progress::level_title(places[0]->level)).c_str());
+    ImGui::EndGroup();
+    if (here) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(right - button);
+        if (accent_button("Go", {button, 0})) go_to_place(here);
+    }
+    ImGui::PopID();
+}
+
+inline void collectables_card(const std::vector<progress::Collected>& finds, const std::string& level, cheats::Vec3 me) {
+    const ItemPlace* nearest = nullptr;
+    float closest = INFINITY;
+    for (auto& c : finds)
+        for (auto& m : c.missing)
+            if (auto* p = progress::nearest_place(m.id, level, me))
+                if (float d = cheats::distance(me, {p->x, p->y, p->z}); d < closest) nearest = p, closest = d;
+    begin_card("collectables", "COLLECTABLES");
+    ImGui::BeginDisabled(!nearest);
+    if (accent_button("Nearest missing", {ImGui::GetContentRegionAvail().x, S(38)})) go_to_place(nearest);
+    ImGui::EndDisabled();
+    note("Go teleports you to a collectable on the map you are on. For the others you see the map they are on.");
+    for (auto& c : finds) {
+        progress_row(c.name.c_str(), c.tally);
+        if (c.missing.empty() || !ImGui::TreeNode(c.name.c_str(), "Missing %d", (int)c.missing.size())) continue;
+        std::vector<std::pair<float, const progress::Missing*>> rows;
+        for (auto& m : c.missing) {
+            auto* p = progress::nearest_place(m.id, level, me);
+            rows.push_back({p ? cheats::distance(me, {p->x, p->y, p->z}) : INFINITY, &m});
+        }
+        std::stable_sort(rows.begin(), rows.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        for (auto& row : rows) missing_row(*row.second, level, me);
+        ImGui::TreePop();
+    }
     end_card();
 }
 
@@ -91,16 +144,7 @@ inline void progress_page() {
     progress_row("Achievements", unlocked);
     end_card();
     missions_card(s.quests);
-    begin_card("collectables", "COLLECTABLES");
-    for (auto& c : finds) {
-        progress_row(c.name.c_str(), c.tally);
-        if (c.missing.empty() || !ImGui::TreeNode(c.name.c_str(), "Missing %d", (int)c.missing.size())) continue;
-        std::string all;
-        for (auto& m : c.missing) all += (all.empty() ? "" : ", ") + m;
-        note(all.c_str());
-        ImGui::TreePop();
-    }
-    end_card();
+    collectables_card(finds, sample ? "old_town" : teleport::level_name(), sample ? cheats::Vec3{0, 0, 0} : cheats::player_position());
     begin_card("achievements", "ACHIEVEMENTS LEFT");
     for (auto& a : s.achievements) {
         if (a.done) continue;

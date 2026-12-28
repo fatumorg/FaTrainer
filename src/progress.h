@@ -20,8 +20,9 @@ const int GO_CALL = 27, CALL_LENGTH = 5;
 const size_t TREES = 0x38, TREE_COUNT = 0x40, LEVEL = 0xb0, SYNC = 0xe0, SYNC_STATE = 0x4c;
 const size_t TREE_QUESTS = 0x20, TREE_QUEST_COUNT = 0x28;
 const size_t QUEST_NAME = 0x18, QUEST_STATE = 0x3c, QUEST_PARENT = 0xb0, QUEST_PHASES = 0xe8, QUEST_PHASE_COUNT = 0xf0, PHASE_QUEST = 0x50;
-const int SLOT_QUEST_LEVEL = 0x68 / 8, SYNC_IDLE = 1, KEEP_OTHER_QUESTS = 1;
-const uint32_t MOST_TREES = 256, MOST_QUESTS = 10000, LONGEST_NAME = 96;
+const int SLOT_QUEST_LEVEL = 0x68 / 8, SLOT_PHASE_PLACE = 0x420 / 8, SYNC_IDLE = 1, KEEP_OTHER_QUESTS = 1;
+const uint8_t PHASE_PLACE_PROLOGUE[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x83, 0x79, 0x50, 0x00};
+const uint32_t MOST_TREES = 256, MOST_QUESTS = 10000, MOST_PHASES = 4096, LONGEST_NAME = 96;
 const int DEEPEST = 200;
 enum State { NOT_STARTED, ACTIVE, DONE };
 
@@ -31,25 +32,39 @@ const int STORIES = 2, SIDE = STORIES;
 
 using ManagerFn = uintptr_t(__fastcall*)();
 using GoFn = bool(__fastcall*)(uintptr_t manager, uintptr_t, uintptr_t phase, int mode, bool teleport, bool restore_health);
+using PhasePlaceFn = bool(__fastcall*)(uintptr_t phase, uintptr_t spawn);
 inline ManagerFn manager_fn = nullptr;
 inline GoFn go_fn = nullptr;
+inline PhasePlaceFn phase_place_original = nullptr;
+inline uintptr_t vt_checkpoint = 0, starting_phase = 0, landing_phase = 0;
 
 struct Quest { uintptr_t at = 0, parent = 0; std::string id, title; int state = 0, story = SIDE, depth = 0; };
 struct Achievement { std::string name, about; bool done = false; };
 struct Snapshot { bool read = false; std::vector<Quest> quests; std::vector<Achievement> achievements; };
 struct Tally { int done = 0, all = 0; };
 struct Family { const char* key; const char* name; };
-struct Collected { std::string name; Tally tally; std::vector<std::string> missing; };
+struct Missing { const char* id; std::string name; };
+struct Collected { std::string name; Tally tally; std::vector<Missing> missing; };
 
 inline std::mutex mx;
 inline Snapshot latest;
+
+inline bool phase_place_hook(uintptr_t phase, uintptr_t spawn) {
+    if (phase_place_original(phase, spawn)) return true;
+    if (!phase || phase != starting_phase || game::rdv<uintptr_t>(landing_phase) != vt_checkpoint) return false;
+    return ((PhasePlaceFn)cheats::slot(landing_phase, SLOT_PHASE_PLACE))(landing_phase, spawn);
+}
 
 inline bool locate(uintptr_t base) {
     auto hits = game::find_code(base, GO_CODE, 2);
     if (hits.size() != 1) return false;
     manager_fn = (ManagerFn)game::rip_target(hits[0], 1, CALL_LENGTH);
     go_fn = (GoFn)game::rip_target(hits[0] + GO_CALL, 1, CALL_LENGTH);
-    return true;
+    vt_checkpoint = game::find_vtable(base, "CheckpointActionPhase@Quests");
+    uintptr_t plain = game::find_vtable(base, "GoToPhase@Quests");
+    if (!phase_place_original && vt_checkpoint && plain)
+        phase_place_original = (PhasePlaceFn)game::detour(game::rdv<uintptr_t>(plain + SLOT_PHASE_PLACE * 8), PHASE_PLACE_PROLOGUE, sizeof PHASE_PLACE_PROLOGUE, (const void*)&phase_place_hook);
+    return phase_place_original != nullptr;
 }
 
 inline std::string quest_id(uintptr_t quest) {
@@ -172,9 +187,39 @@ inline std::vector<Collected> collected(const std::set<std::string>& have) {
             if (strncmp(item.id, f.key, strlen(f.key))) continue;
             c.tally.all++;
             if (have.count(item.id)) c.tally.done++;
-            else c.missing.push_back(*item.name ? item.name : readable(item.id + strlen(f.key)));
+            else c.missing.push_back({item.id, *item.name ? item.name : readable(item.id + strlen(f.key))});
         }
         out.push_back(c);
+    }
+    return out;
+}
+
+inline const std::vector<const ItemPlace*>& places_of(const std::string& id) {
+    static const auto all = [] {
+        std::map<std::string, std::vector<const ItemPlace*>> by_id;
+        for (auto& p : PLACES) by_id[p.id].push_back(&p);
+        return by_id;
+    }();
+    static const std::vector<const ItemPlace*> none;
+    auto found = all.find(id);
+    return found == all.end() ? none : found->second;
+}
+
+inline const ItemPlace* nearest_place(const std::string& id, const std::string& level, cheats::Vec3 me) {
+    const ItemPlace* best = nullptr;
+    float closest = INFINITY;
+    for (auto* p : places_of(id)) {
+        float d = cheats::distance(me, {p->x, p->y, p->z});
+        if (p->level == level && d < closest) best = p, closest = d;
+    }
+    return best;
+}
+
+inline std::string level_title(const std::string& level) {
+    std::string out = level == "wasteland" ? "countryside" : level;
+    for (size_t i = 0; i < out.size(); i++) {
+        if (out[i] == '_') out[i] = ' ';
+        if (!i || out[i - 1] == ' ') out[i] = (char)toupper((unsigned char)out[i]);
     }
     return out;
 }
@@ -213,28 +258,65 @@ inline bool back_up_saves() {
     return !from.empty() && copy_saves(from, std::filesystem::path(exe).parent_path() / L"fatrainer_saves" / stamp) > 0;
 }
 
-inline uintptr_t first_phase(uintptr_t quest) {
-    uintptr_t phases = game::rdv<uint32_t>(quest + QUEST_PHASE_COUNT) ? game::rdv<uintptr_t>(quest + QUEST_PHASES) : 0;
-    uintptr_t phase = phases ? game::rdv<uintptr_t>(phases) : 0;
-    return phase && game::rdv<uintptr_t>(phase + PHASE_QUEST) == quest ? phase : 0;
+inline std::vector<uintptr_t> phases_of(uintptr_t quest) {
+    std::vector<uintptr_t> all;
+    uintptr_t phases = quest ? game::rdv<uintptr_t>(quest + QUEST_PHASES) : 0;
+    uint32_t count = phases ? game::rdv<uint32_t>(quest + QUEST_PHASE_COUNT) : 0;
+    if (count > MOST_PHASES) return all;
+    for (uint32_t i = 0; i < count; i++) {
+        uintptr_t phase = game::rdv<uintptr_t>(phases + i * 8);
+        if (phase && game::rdv<uintptr_t>(phase + PHASE_QUEST) == quest) all.push_back(phase);
+    }
+    return all;
 }
 
-inline std::string go_back(const std::string& id) {
-    if (!manager_fn || !go_fn || !cheats::alive(cheats::player)) return "Load into your game first";
+inline int quest_level(uintptr_t quest) {
+    auto level = (int(__fastcall*)(uintptr_t))cheats::slot(quest, SLOT_QUEST_LEVEL);
+    return cheats::in_game_module((uintptr_t)level) ? level(quest) : -1;
+}
+
+inline uintptr_t checkpoint_of(uintptr_t quest, bool last) {
+    uintptr_t found = 0;
+    for (uintptr_t phase : phases_of(quest))
+        if (game::rdv<uintptr_t>(phase) == vt_checkpoint && (last || !found)) found = phase;
+    return found;
+}
+
+template <class LevelOf> uintptr_t landing_for(uintptr_t quest, const std::vector<Quest>& quests, LevelOf level_of) {
+    int level = level_of(quest);
+    uintptr_t before = game::rdv<uintptr_t>(quest + QUEST_PARENT), own = checkpoint_of(quest, false);
+    for (int depth = 0; before && game::rdv<uintptr_t>(before) == cheats::vt_quest && depth < DEEPEST; depth++) {
+        uintptr_t end = level_of(before) == level ? checkpoint_of(before, true) : 0;
+        if (end) return end;
+        if (own) return own;
+        before = game::rdv<uintptr_t>(before + QUEST_PARENT);
+    }
+    if (own) return own;
+    for (auto& q : quests)
+        if (level_of(q.at) == level)
+            if (uintptr_t any = checkpoint_of(q.at, false)) return any;
+    return 0;
+}
+
+inline std::string go_to_mission(const std::string& id) {
+    if (!manager_fn || !go_fn || !phase_place_original || !cheats::alive(cheats::player)) return "Load into your game first";
     lobby::refresh_can_change();
-    if (!lobby::can_change) return "Only the host can go back to a mission";
-    uintptr_t manager = manager_fn();
+    if (!lobby::can_change) return "Only the host can go to a mission";
+    uintptr_t manager = manager_fn(), sync = game::rdv<uintptr_t>(manager + SYNC);
     auto quests = read_quests(manager);
     auto q = std::find_if(quests.begin(), quests.end(), [&](const Quest& o) { return o.id == id; });
-    if (q == quests.end() || q->state == NOT_STARTED) return "This mission has not started yet";
-    uintptr_t phase = first_phase(q->at), sync = game::rdv<uintptr_t>(manager + SYNC);
-    if (!phase || !sync) return "This mission cannot be restarted";
+    auto phases = q == quests.end() ? std::vector<uintptr_t>() : phases_of(q->at);
+    if (phases.empty() || !sync) return "This mission cannot be started";
     if (game::rdv<int>(sync + SYNC_STATE) != SYNC_IDLE) return "The game is busy with another mission, try again";
+    uintptr_t landing = landing_for(q->at, quests, quest_level);
+    int level = quest_level(q->at);
+    if (!landing && level != game::rdv<int>(manager + LEVEL)) return "Travel to the map of this mission first";
     if (!back_up_saves()) return "Your save could not be backed up, nothing was changed";
-    auto level = (int(__fastcall*)(uintptr_t))cheats::slot(q->at, SLOT_QUEST_LEVEL);
-    bool here = cheats::in_game_module((uintptr_t)level) && level(q->at) == game::rdv<int>(manager + LEVEL);
-    if (!go_fn(manager, 0, phase, KEEP_OTHER_QUESTS, true, true)) return "The game refused to restart this mission";
-    return here ? "Back to " + q->title : q->title + " restarted. Travel to its map to play it";
+    starting_phase = phases[0], landing_phase = landing;
+    if (!go_fn(manager, 0, phases[0], KEEP_OTHER_QUESTS, true, true)) return "The game refused to start this mission";
+    cheats::logf_hook("missions: going to %s, state %d, map %d from %d, landing %s", id.c_str(), q->state, level, game::rdv<int>(manager + LEVEL),
+        landing ? quest_id(game::rdv<uintptr_t>(landing + PHASE_QUEST)).c_str() : "none");
+    return "Going to " + q->title;
 }
 
 }

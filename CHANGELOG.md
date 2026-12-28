@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0 b32
+
+Lobby Update
+
+- Fixed: Go back on the Progress page did not take you to missions on another map, and to some on the same map. The button is now called Go and loads the map of the mission.
+- New: Go also works for missions you have not started. The missions before it are then marked as finished. FaTrainer still copies your save to fatrainer_saves first.
+- New: teleport to missing collectables on the Progress page, one by one or to the nearest one. It works for the map you are on and shows the map of the others.
+- This is a beta build. These changes were checked by the self test, in menu previews and against the game's files, not yet in a running game.
+
 ## 3.0 b31
 
 Lobby Update

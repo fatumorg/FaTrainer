@@ -1161,8 +1161,8 @@ int main(int argc, char** argv) {
         const char* ids[] = {"game_root", "Q_Start01", "__helper", "WL_Water_Facility2", "Final_End_03_Rais_Tower", "Unnamed", "Side"};
         const int parents[] = {-1, 0, 1, 0, 1, 0, 0}, states[] = {2, 2, 2, 0, 1, 2, 2};
         const int N = 7;
-        static uint8_t quests[N][0x100] = {}, tree[0x40] = {}, manager[0x100] = {}, phase[0x60] = {};
-        static uintptr_t list[N], trees[1] = {(uintptr_t)tree}, phases[1] = {(uintptr_t)phase};
+        static uint8_t quests[N][0x100] = {}, tree[0x40] = {}, manager[0x100] = {};
+        static uintptr_t list[N], trees[1] = {(uintptr_t)tree};
         for (int i = 0; i < N; i++) {
             uintptr_t q = list[i] = (uintptr_t)quests[i];
             game::wr<uintptr_t>(q, cheats::vt_quest), game::wr<int>(q + progress::QUEST_STATE, states[i]);
@@ -1186,11 +1186,37 @@ int main(int argc, char** argv) {
         CHECK(found.size() == 4 && found[2].title == "Water Facility 2" && found[3].title == "Mother's Day" && found[3].story == progress::SIDE);
         auto harran = progress::quest_tally(found, 0), side = progress::quest_tally(found, progress::SIDE);
         CHECK(harran.done == 1 && harran.all == 2 && side.done == 1 && side.all == 2);
-        CHECK(!progress::first_phase(q));
-        game::wr<uintptr_t>(q + progress::QUEST_PHASES, (uintptr_t)phases), game::wr<uint32_t>(q + progress::QUEST_PHASE_COUNT, 1);
-        CHECK(!progress::first_phase(q));
-        game::wr<uintptr_t>((uintptr_t)phase + progress::PHASE_QUEST, q);
-        CHECK(progress::first_phase(q) == (uintptr_t)phase);
+        CHECK(progress::vt_checkpoint == game::g.base + 0x176fd28 && progress::phase_place_original && progress::phases_of(q).empty());
+        const int P = 3;
+        static uint8_t steps[P][0x60] = {};
+        static uintptr_t own[P] = {(uintptr_t)steps[0], (uintptr_t)steps[1], (uintptr_t)steps[2]};
+        auto level_of = [&](uintptr_t quest) { return quest == list[4] ? 2 : 1; };
+        game::wr<uintptr_t>(q + progress::QUEST_PHASES, (uintptr_t)own), game::wr<uint32_t>(q + progress::QUEST_PHASE_COUNT, P);
+        CHECK(progress::phases_of(q).empty());
+        for (int i = 0; i < P; i++) game::wr<uintptr_t>(own[i] + progress::PHASE_QUEST, q);
+        CHECK(progress::phases_of(q).size() == P && !progress::landing_for(q, found, level_of));
+        game::wr<uintptr_t>(own[1], progress::vt_checkpoint), game::wr<uintptr_t>(own[2], progress::vt_checkpoint);
+        CHECK(progress::landing_for(q, found, level_of) == own[1]);
+        CHECK(progress::landing_for(list[2], found, level_of) == own[2] && !progress::landing_for(list[4], found, level_of));
+        CHECK(progress::landing_for(list[6], found, level_of) == own[1]);
+        static uintptr_t fake_checkpoint[progress::SLOT_PHASE_PLACE + 1];
+        static uintptr_t asked = 0;
+        fake_checkpoint[progress::SLOT_PHASE_PLACE] = (uintptr_t)+[](uintptr_t at, uintptr_t) { asked = at; return true; };
+        auto real_place = progress::phase_place_original;
+        auto real_checkpoint = progress::vt_checkpoint;
+        progress::phase_place_original = [](uintptr_t, uintptr_t) { return false; }, progress::vt_checkpoint = (uintptr_t)fake_checkpoint;
+        game::wr<uintptr_t>(own[1], progress::vt_checkpoint);
+        progress::starting_phase = own[0], progress::landing_phase = own[1];
+        CHECK(!progress::phase_place_hook(own[2], 0) && !asked && progress::phase_place_hook(own[0], 0) && asked == own[1]);
+        game::wr<uintptr_t>(own[1], 0);
+        CHECK(!progress::phase_place_hook(own[0], 0));
+        progress::phase_place_original = real_place, progress::vt_checkpoint = real_checkpoint, progress::starting_phase = progress::landing_phase = 0;
+        auto* statue = progress::nearest_place("Collectable_Zombiestatue_51", "old_town", {0, 0, 0});
+        CHECK(statue && fabsf(statue->x - 407.56f) < 0.1f && fabsf(statue->y - 59.51f) < 0.1f && fabsf(statue->z - 73.56f) < 0.1f);
+        CHECK(!progress::nearest_place("Collectable_Zombiestatue_51", "slums", {0, 0, 0}) && progress::level_title("old_town") == "Old Town");
+        for (auto& family : progress::collected({}))
+            for (auto& item : family.missing)
+                if (strstr(item.id, "statue_") || strstr(item.id, "Cartrophy_") || strstr(item.id, "Flag_")) CHECK(!progress::places_of(item.id).empty());
         auto finds = progress::collected({"Collectable_Flag_01", "Collectable_Flag_02"});
         const int totals[] = {100, 30, 17, 16};
         for (int i = 0; i < 4; i++) CHECK(finds[i].tally.all == totals[i]);

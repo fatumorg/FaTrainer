@@ -2743,7 +2743,7 @@ inline const Page PAGES[] = {
      {"evade_tackle", "evade_pounce", "evade_pound", "evade_spit", "auto_flare", "silent_aim", "one_hit_hunter", "h_dfa", "h_dfa_pull", "h_dfa_height", "h_dropkick", "h_dropkick_angle", "h_dropkick_height", "h_kicks", "h_melee", "h_recharge", "unspikeable", "spike_range", "spike_angle", "nests_loop", "anti_afk", "auto_kill"}},
     {"zombie", "Night Hunter", "Your abilities, attack reach and spit keys as the Night Hunter", zombie_page, always, "BE THE ZOMBIE",
      {"z_energy", "z_uv", "z_cooldowns", "z_spits", "spit_aim", "z_pound_hits", "unevadeable", "z_camo", "z_pounce", "z_pound", "z_tackle", "z_claws", "z_spit", "undropkickable", "no_dfa", "unspikeable", "spike_range", "spike_angle", "anti_afk", "auto_kill"}},
-    {"progress", "Progress", "What is left for 100%, and going back to missions", progress_page, always, "CHEATS", {}},
+    {"progress", "Progress", "What is left for 100%, and going to missions and collectables", progress_page, always, "CHEATS", {}},
     {"dlc", "DLC Modes", "Harran Prison and The Bozak Horde", dlc_page, always, "MODES", {"prison_pause", "bozak_pause"}},
     {"visuals", "Visuals", "Player ESP, colors, HUD, field of view and glow", visuals_page, always, "LOOK", {}},
     {"texts", "Texts", "Game language and your own texts", texts_page, always, "LOOK", {}},

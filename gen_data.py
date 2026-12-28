@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import glob
 import math
 import os
 import re
@@ -226,6 +227,30 @@ def stock(dw):
     print(f"stock.h: {len(STOCK_NAMES)} values from {pak}")
 
 
+def places(dw, ids):
+    name = re.compile(rb"m_EditorItemName.{3,12}?((?:ZZZZ_)?Collectable_[A-Za-z_]+?\d+[a-z]?)(?=[^A-Za-z0-9_])", re.S)
+    matrix, farthest = b"\xdf\x00\x30\x00\x00\x00", 600
+    found = set()
+    for pak in sorted(glob.glob(os.path.join(dw, "Data*.pak")) + glob.glob(dw + "_DLC*/Data*.pak")):
+        try:
+            z = zipfile.ZipFile(pak)
+        except zipfile.BadZipFile:
+            continue
+        with z:
+            for n in z.namelist():
+                level = re.fullmatch(r"data/maps/([^/]+)/\1\.exp", n)
+                if not level:
+                    continue
+                b = z.read(n)
+                for m in name.finditer(b):
+                    at = b.rfind(matrix, max(0, m.start() - farthest), m.start())
+                    if at < 0 or m[1].decode() not in ids:
+                        continue
+                    row = struct.unpack_from("<12f", b, at + len(matrix))
+                    found.add((m[1].decode(), level[1], *(round(row[i], 2) for i in (3, 7, 11))))
+    return sorted(found)
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--stock":
         return stock(sys.argv[2])
@@ -242,6 +267,7 @@ def main():
         st = stats.get(i, {})
         vals = ", ".join(c_float(st.get(k)) for k in STATS)
         rows.append(f"  {{{c_str(i)}, {c_str(names.get(i, ''))}, {{{vals}}}, {'true' if st.get('melee') else 'false'}}}")
+    spots = places(dw, set(ids))
     enum = ", ".join(f"ST_{k}" for k in STATS)
     labels = ", ".join(c_str(k) for k in STATS)
     with open(os.path.join(HERE, "src/items.h"), "w") as f:
@@ -250,9 +276,12 @@ def main():
                 f"static const char* STAT_KEYS[ST_COUNT] = {{{labels}}};\n"
                 "struct ItemInfo { const char* id; const char* name; float st[ST_COUNT]; bool melee; };\n"
                 "static const ItemInfo ITEMS[] = {\n" + ",\n".join(rows) + "\n};\n"
-                f"static const int ITEM_COUNT = {len(ids)};\n")
+                f"static const int ITEM_COUNT = {len(ids)};\n"
+                "struct ItemPlace { const char* id; const char* level; float x, y, z; };\n"
+                "static const ItemPlace PLACES[] = {\n"
+                + ",\n".join(f"  {{{c_str(i)}, {c_str(level)}, {c_float(x)}, {c_float(y)}, {c_float(z)}}}" for i, level, x, y, z in spots) + "\n};\n")
     have = sum(1 for i in ids if any(k in STATS for k in stats.get(i, {})))
-    print(f"items.h: {len(ids)} items, {sum(1 for i in ids if names.get(i))} named, {have} with stats")
+    print(f"items.h: {len(ids)} items, {sum(1 for i in ids if names.get(i))} named, {have} with stats, {len(spots)} collectable places")
     write_skills(*skills(dw, read_texts(all_texts, every=True)))
 
 
