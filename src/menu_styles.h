@@ -36,6 +36,9 @@ inline void page_icon(ImDrawList* dl, const char* id, ImVec2 c, float s, ImU32 c
         dl->AddBezierQuadratic(P(-0.8f, -0.45f), P(-0.55f, 0.3f), P(-0.15f, 0.85f), col, t * 1.3f);
         dl->AddBezierQuadratic(P(-0.3f, -0.9f), P(-0.02f, -0.05f), P(0.35f, 0.65f), col, t * 1.3f);
         dl->AddBezierQuadratic(P(0.25f, -0.85f), P(0.5f, -0.25f), P(0.8f, 0.25f), col, t * 1.3f);
+    } else if (!strcmp(id, "progress")) {
+        ring(0, 0, 0.88f);
+        poly({{-0.4f, 0.02f}, {-0.1f, 0.34f}, {0.42f, -0.3f}}, false);
     } else if (!strcmp(id, "dlc")) {
         line(-0.6f, -0.92f, -0.6f, 0.95f);
         poly({{-0.6f, -0.85f}, {0.78f, -0.5f}, {-0.6f, -0.12f}}, true);

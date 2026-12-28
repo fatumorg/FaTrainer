@@ -42,6 +42,11 @@ struct Crosshair {
     float color[3] = {0.30f, 1.0f, 0.45f};
 };
 
+struct RopeReticle : Crosshair {
+    float ready[3] = {0.30f, 1.0f, 0.45f}, blocked[3] = {1.0f, 0.32f, 0.28f};
+    RopeReticle() { style = CIRCLE, size = 12, color[0] = color[1] = color[2] = 1; }
+};
+
 const float RAINBOW_FASTEST = 0.5f, RAINBOW_SLOWEST = 60.0f, RAINBOW_DEFAULT = 6.0f;
 const float FOV_MIN = 0.6f, FOV_MAX = 2.0f;
 inline const char STEAM_LANGUAGE[] = "steam";
@@ -82,6 +87,7 @@ struct Pvp {
     int evade[EVADE_ATTACKS] = {EVADE_DODGE, EVADE_AIM_UV, EVADE_LOCK, EVADE_DODGE};
     bool instant = false;
     float kill_delay = 2;
+    float aim_angle = 20;
     int kill_target = TARGET_ALL;
     float nest_delay = 0.5f;
 };
@@ -135,6 +141,8 @@ struct Config {
     std::map<std::string, HudColor> survivor_glow, btz_colors;
     std::map<std::string, float> rainbow;
     Crosshair crosshair;
+    RopeReticle rope;
+    bool health_100 = false, custom_textures = false;
     std::map<std::string, std::string> texts;
     std::map<std::string, std::map<std::string, float>> weapon_edits;
     std::string game_language, voice_language, subtitle_language;
@@ -344,6 +352,14 @@ inline bool load_callout_set(const std::string& name, CalloutTexts& texts) {
     return true;
 }
 
+inline void read_crosshair(const char* text, Crosshair& x) {
+    int on = 0, outline = 1;
+    if (sscanf(text, "%d,%d,%f,%f,%f,%f,%d,%f,%f,%f", &on, &x.style, &x.size, &x.thickness, &x.gap, &x.opacity, &outline, &x.color[0], &x.color[1],
+               &x.color[2]) == 10)
+        x.on = on != 0, x.outline = outline != 0;
+    x.style = std::clamp(x.style, 0, CROSSHAIR_STYLES - 1);
+}
+
 inline int read_hud_color(const char* text, HudColor& h) {
     int on = 0, hidden = 0;
     int fields = sscanf(text, "%d,%f,%f,%f,%d", &on, &h.color[0], &h.color[1], &h.color[2], &hidden);
@@ -383,13 +399,15 @@ inline bool read_visual_line(const std::string& k, const std::string& v) {
     else if (k == "fov") {
         if (read_float(v.c_str(), cfg.fov)) cfg.fov = std::clamp(cfg.fov, FOV_MIN, FOV_MAX);
     }
-    else if (k == "crosshair") {
-        auto& x = cfg.crosshair;
-        int on = 0, outline = 1;
-        if (sscanf(v.c_str(), "%d,%d,%f,%f,%f,%f,%d,%f,%f,%f", &on, &x.style, &x.size, &x.thickness, &x.gap, &x.opacity, &outline, &x.color[0],
-                   &x.color[1], &x.color[2]) == 10)
-            x.on = on != 0, x.outline = outline != 0, x.style = std::clamp(x.style, 0, CROSSHAIR_STYLES - 1);
+    else if (k == "crosshair") read_crosshair(v.c_str(), cfg.crosshair);
+    else if (k == "rope_reticle") read_crosshair(v.c_str(), cfg.rope);
+    else if (k == "rope_reticle_states") {
+        float c[6];
+        if (sscanf(v.c_str(), "%f,%f,%f,%f,%f,%f", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) == 6)
+            memcpy(cfg.rope.ready, c, sizeof cfg.rope.ready), memcpy(cfg.rope.blocked, c + 3, sizeof cfg.rope.blocked);
     }
+    else if (k == "health_100") cfg.health_100 = v == "1";
+    else if (k == "custom_textures") cfg.custom_textures = v == "1";
     else if (k == "hud" || k == "survivor_glow" || k == "btz_color" || k == "rainbow") {
         size_t c = v.find(',');
         if (c == std::string::npos || !c) return true;
@@ -424,9 +442,12 @@ inline std::string visual_lines() {
     for (auto& [part, h] : cfg.btz_colors) add("btz_color=%s,%d,%.3f,%.3f,%.3f\n", part.c_str(), h.on, h.color[0], h.color[1], h.color[2]);
     for (auto& [key, seconds] : cfg.rainbow)
         if (key != "accent") add("rainbow=%s,%.1f\n", key.c_str(), seconds);
-    const auto& x = cfg.crosshair;
-    add("crosshair=%d,%d,%.1f,%.1f,%.1f,%.2f,%d,%.3f,%.3f,%.3f\n", x.on, x.style, x.size, x.thickness, x.gap, x.opacity, x.outline, x.color[0], x.color[1],
-        x.color[2]);
+    for (auto [key, x] : {std::pair<const char*, const Crosshair*>{"crosshair", &cfg.crosshair}, {"rope_reticle", &cfg.rope}})
+        add("%s=%d,%d,%.1f,%.1f,%.1f,%.2f,%d,%.3f,%.3f,%.3f\n", key, x->on, x->style, x->size, x->thickness, x->gap, x->opacity, x->outline, x->color[0],
+            x->color[1], x->color[2]);
+    const auto& rope = cfg.rope;
+    add("rope_reticle_states=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", rope.ready[0], rope.ready[1], rope.ready[2], rope.blocked[0], rope.blocked[1], rope.blocked[2]);
+    add("health_100=%d\ncustom_textures=%d\n", (int)cfg.health_100, (int)cfg.custom_textures);
     if (cfg.fov != 1.0f) add("fov=%.2f\n", cfg.fov);
     add("all_resolutions=%d\n", (int)cfg.all_resolutions);
     return out;
@@ -435,6 +456,7 @@ inline std::string visual_lines() {
 inline void reset_visuals() {
     Config fresh;
     cfg.esp = fresh.esp, cfg.uv = fresh.uv, cfg.hunter_glow = fresh.hunter_glow, cfg.hud_tint = fresh.hud_tint, cfg.crosshair = fresh.crosshair;
+    cfg.rope = fresh.rope, cfg.health_100 = fresh.health_100, cfg.custom_textures = fresh.custom_textures;
     cfg.fov = fresh.fov, cfg.all_resolutions = fresh.all_resolutions;
     cfg.hud_parts.clear(), cfg.survivor_glow.clear(), cfg.btz_colors.clear();
     for (auto it = cfg.rainbow.begin(); it != cfg.rainbow.end();) it = it->first == "accent" ? std::next(it) : cfg.rainbow.erase(it);
@@ -512,7 +534,6 @@ inline bool delete_visual_config(const std::string& name) {
 }
 
 const float BACKGROUND_MAX = 0.3f;
-// Menu background: no channel above BACKGROUND_MAX, so the light text stays readable.
 inline void keep_dark(float rgb[3]) {
     float top = 0;
     for (int i = 0; i < 3; i++) rgb[i] = std::isfinite(rgb[i]) ? std::clamp(rgb[i], 0.0f, 1.0f) : 0, top = std::max(top, rgb[i]);
@@ -528,6 +549,9 @@ inline float* color_of(const std::string& key) {
     if (key == "hunter_glow") return cfg.hunter_glow.color;
     if (key == "hud_tint") return cfg.hud_tint.color;
     if (key == "crosshair") return cfg.crosshair.color;
+    if (key == "rope_reticle") return cfg.rope.color;
+    if (key == "rope_ready") return cfg.rope.ready;
+    if (key == "rope_blocked") return cfg.rope.blocked;
     auto in = [&](std::map<std::string, HudColor>& m, const char* prefix) -> float* {
         size_t n = strlen(prefix);
         if (key.compare(0, n, prefix)) return nullptr;
@@ -646,8 +670,13 @@ inline void load(const std::string& path) {
                 for (int i = 0; i < EVADE_ATTACKS; i++) p.evade[i] = std::clamp(e[i], (int)EVADE_DODGE, (int)EVADE_AIM_UV);
                 p.instant = instant != 0, p.kill_target = std::clamp(target, (int)TARGET_ALL, (int)TARGET_PICKED);
                 p.kill_delay = std::clamp(p.kill_delay, 0.0f, 20.0f), p.nest_delay = std::clamp(p.nest_delay, 0.0f, 5.0f);
+                p.aim_angle = cfg.pvp.aim_angle;
                 cfg.pvp = p;
             }
+        }
+        else if (k == "aim_angle") {
+            float a;
+            if (sscanf(v.c_str(), "%f", &a) == 1 && std::isfinite(a)) cfg.pvp.aim_angle = std::clamp(a, 1.0f, 180.0f);
         }
         else if (k == "remember_cheats") cfg.remember_cheats = v == "1";
         else if (k == "allow_older") cfg.allow_older = v == "1";
@@ -714,6 +743,7 @@ inline bool save(const std::string& path) {
     const auto& pv = cfg.pvp;
     fprintf(f, "pvp=%d,%d,%d,%d,%d,%.2f,%d,%.2f\n", pv.evade[0], pv.evade[1], pv.evade[2], pv.evade[3], (int)pv.instant, pv.kill_delay, pv.kill_target,
             pv.nest_delay);
+    fprintf(f, "aim_angle=%.0f\n", pv.aim_angle);
     if (cfg.window[0] > 0 && cfg.window[1] > 0) fprintf(f, "window=%.0f,%.0f\n", cfg.window[0], cfg.window[1]);
     fprintf(f, "window_at=%.3f,%.3f\n", cfg.window_at[0], cfg.window_at[1]);
     for (auto& h : cfg.hidden_configs) fprintf(f, "hidden_config=%s\n", h.c_str());

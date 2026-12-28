@@ -4,6 +4,7 @@
 #include "cheats.h"
 #include "color.h"
 #include "visuals.h"
+#include "textures.h"
 #include "crash.h"
 #include "config.h"
 #include "fake.h"
@@ -12,8 +13,10 @@
 #include "../installer/logic.h"
 #include "cheat_engine.h"
 #include "teleport.h"
+#include "progress.h"
 #include "dlc.h"
 #include "pvp.h"
+#include "aim.h"
 #include "announce.h"
 #include "detect.h"
 #include "lobby.h"
@@ -1111,6 +1114,95 @@ int main(int argc, char** argv) {
     CHECK(cheats::vt_throw_controller && cheats::melee_reach_fn == game::g.base + 0xdbec70 && cheats::survivor_raise_check == game::g.base + 0x4ae135);
     pvp::locate(game::g.base);
     lobby::locate(game::g.base);
+    {
+        auto step = game::find_code(game::g.base, aim::BULLET_STEP_CODE, 2), speed = game::find_code(game::g.base, aim::THROW_SPEED_CODE, 2);
+        CHECK(step.size() == 1 && step[0] == game::g.base + 0x7123b0 && !memcmp((const void*)step[0], aim::BULLET_STEP_PROLOGUE, sizeof aim::BULLET_STEP_PROLOGUE));
+        CHECK(speed.size() == 1 && speed[0] == game::g.base + 0xeebb30 && !memcmp((const void*)speed[0], aim::THROW_SPEED_PROLOGUE, sizeof aim::THROW_SPEED_PROLOGUE));
+        auto closest = [](cheats::Vec3 at, cheats::Vec3 v, cheats::Vec3 pull, aim::Target t) {
+            float best = 1e9f;
+            const float DT = 0.001f;
+            for (int i = 0; i < 4000; i++) {
+                v = {v.x + pull.x * DT, v.y + pull.y * DT, v.z + pull.z * DT}, at = {at.x + v.x * DT, at.y + v.y * DT, at.z + v.z * DT};
+                t.at = {t.at.x + t.v.x * DT, t.at.y + t.v.y * DT, t.at.z + t.v.z * DT};
+                best = std::min(best, aim::length({at.x - t.at.x, at.y - t.at.y, at.z - t.at.z}));
+            }
+            return best;
+        };
+        aim::Target runner{{5, 3, 30}, {8, 0, -2}, true, 1}, survivor{{-2, 1, 20}, {0, 0, 5}, false, 2};
+        cheats::Vec3 v{0, 0, 80}, pull{0, -0.5f, 0};
+        CHECK(closest({0, 1.6f, 0}, v, pull, runner) > 3);
+        CHECK(aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, true, 20) && fabsf(aim::length(v) - 80) < 0.01f && closest({0, 1.6f, 0}, v, pull, runner) < 0.3f);
+        v = {0, 0, 25}, pull = {0, -cheats::GRAVITY, 0};
+        CHECK(aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, false, 20) && closest({0, 1.6f, 0}, v, pull, survivor) < 0.3f);
+        v = {0, 0, -80};
+        CHECK(!aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, true, 20) && v.z == -80);
+        v = {0, 0, 0};
+        CHECK(!aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, true, 180));
+
+        alignas(16) uint8_t bullet[0x290] = {};
+        uint64_t holder[cheats::LOCAL_PLAYER / 8 + 1] = {}, root = (uintptr_t)holder;
+        uintptr_t saved_root = cheats::local_player_root, b = (uintptr_t)bullet, me = cheats::player;
+        holder[cheats::LOCAL_PLAYER / 8] = me, cheats::local_player_root = (uintptr_t)&root;
+        CHECK(cheats::local_player() == me && cheats::alive(me));
+        {
+            game::wr<uintptr_t>(b + aim::BULLET_SHOOTER, me), game::wr<cheats::Vec3>(b + aim::BULLET_AT, {0, 1.6f, 0}), game::wr<cheats::Vec3>(b + aim::BULLET_SPEED, {0, 0, 80});
+            aim::targets = {runner};
+            CHECK(aim::aim_bullet(b) && game::rdv<cheats::Vec3>(b + aim::BULLET_SPEED).x > 5);
+            game::wr<cheats::Vec3>(b + aim::BULLET_SPEED, {0, 0, 80}), game::wr<uintptr_t>(b + aim::BULLET_SHOOTER, b);
+            CHECK(!aim::aim_bullet(b) && game::rdv<cheats::Vec3>(b + aim::BULLET_SPEED).x == 0);
+            game::wr<uintptr_t>(b + aim::BULLET_SHOOTER, me), game::wr<uint8_t>(b + aim::BULLET_DONE, 1);
+            CHECK(!aim::aim_bullet(b));
+            aim::targets.clear();
+        }
+        cheats::local_player_root = saved_root;
+    }
+    {
+        CHECK(progress::locate(game::g.base) && (uintptr_t)progress::manager_fn == game::g.base + 0xe00560 && (uintptr_t)progress::go_fn == game::g.base + 0xe09190);
+        const char* ids[] = {"game_root", "Q_Start01", "__helper", "WL_Water_Facility2", "Final_End_03_Rais_Tower", "Unnamed", "Side"};
+        const int parents[] = {-1, 0, 1, 0, 1, 0, 0}, states[] = {2, 2, 2, 0, 1, 2, 2};
+        const int N = 7;
+        static uint8_t quests[N][0x100] = {}, tree[0x40] = {}, manager[0x100] = {}, phase[0x60] = {};
+        static uintptr_t list[N], trees[1] = {(uintptr_t)tree}, phases[1] = {(uintptr_t)phase};
+        for (int i = 0; i < N; i++) {
+            uintptr_t q = list[i] = (uintptr_t)quests[i];
+            game::wr<uintptr_t>(q, cheats::vt_quest), game::wr<int>(q + progress::QUEST_STATE, states[i]);
+            game::wr<uintptr_t>(q + progress::QUEST_PARENT, parents[i] < 0 ? 0 : (uintptr_t)quests[parents[i]]);
+            visuals::TtlString<char> name{ids[i], (uint32_t)strlen(ids[i]), (uint32_t)strlen(ids[i])};
+            memcpy(quests[i] + progress::QUEST_NAME, &name, sizeof name);
+        }
+        uintptr_t m = (uintptr_t)manager, t = (uintptr_t)tree, q = list[1];
+        game::wr<uintptr_t>(m + progress::TREES, (uintptr_t)trees), game::wr<uint32_t>(m + progress::TREE_COUNT, 1);
+        game::wr<uintptr_t>(t + progress::TREE_QUESTS, (uintptr_t)list), game::wr<uint32_t>(t + progress::TREE_QUEST_COUNT, N);
+        static visuals::TextEntry titles[] = {{"Q_Start01_Name", L"Awakening"}, {"Side_Name", L"Mother's Day"}};
+        auto real_find = visuals::texts_api.find;
+        visuals::texts_api.find = [](uintptr_t, const char* const* key) -> visuals::TextEntry* {
+            for (auto& e : titles)
+                if (!strcmp(e.key, *key)) return &e;
+            return nullptr;
+        };
+        auto found = progress::read_quests(m);
+        visuals::texts_api.find = real_find;
+        CHECK(found.size() == 4 && found[0].title == "Awakening" && found[1].id == "Final_End_03_Rais_Tower" && found[1].story == 0);
+        CHECK(found.size() == 4 && found[2].title == "Water Facility 2" && found[3].title == "Mother's Day" && found[3].story == progress::SIDE);
+        auto harran = progress::quest_tally(found, 0), side = progress::quest_tally(found, progress::SIDE);
+        CHECK(harran.done == 1 && harran.all == 2 && side.done == 1 && side.all == 2);
+        CHECK(!progress::first_phase(q));
+        game::wr<uintptr_t>(q + progress::QUEST_PHASES, (uintptr_t)phases), game::wr<uint32_t>(q + progress::QUEST_PHASE_COUNT, 1);
+        CHECK(!progress::first_phase(q));
+        game::wr<uintptr_t>((uintptr_t)phase + progress::PHASE_QUEST, q);
+        CHECK(progress::first_phase(q) == (uintptr_t)phase);
+        auto finds = progress::collected({"Collectable_Flag_01", "Collectable_Flag_02"});
+        const int totals[] = {100, 30, 17, 16};
+        for (int i = 0; i < 4; i++) CHECK(finds[i].tally.all == totals[i]);
+        CHECK(finds[1].tally.done == 2 && finds[1].missing.size() == 28 && finds[5].tally.all == 50 && finds[6].tally.all == 50 && finds[7].tally.all == 20 && finds[8].tally.all == 15);
+        auto from = std::filesystem::temp_directory_path() / "fatrainer_selftest_saves", to = from / "copy";
+        std::filesystem::create_directories(from);
+        std::ofstream(from / "save_coop_0.sav") << "progress";
+        std::ofstream(from / "other.txt") << "no";
+        CHECK(progress::copy_saves(from, to) == 1 && std::filesystem::file_size(to / "save_coop_0.sav") == 8 && !std::filesystem::exists(to / "other.txt"));
+        CHECK(!progress::copy_saves(from / "missing", to));
+        std::filesystem::remove_all(from);
+    }
     CHECK(pvp::spike_start_fn == game::g.base + 0xd86ce0 && pvp::spike_controller == 0xce0);
     CHECK(pvp::spike_search_fn == game::g.base + 0xd860c0 && !memcmp((const void*)pvp::spike_search_fn, pvp::SPIKE_SEARCH_PROLOGUE, sizeof pvp::SPIKE_SEARCH_PROLOGUE));
     CHECK(pvp::slowmo_pick_fn == game::g.base + 0xbcc8b0 && !memcmp((const void*)pvp::slowmo_pick_fn, pvp::SLOWMO_PICK_PROLOGUE, sizeof pvp::SLOWMO_PICK_PROLOGUE));
@@ -1187,8 +1279,9 @@ int main(int argc, char** argv) {
         CHECK(pvp::grab_event(1) == pvp::EV_POUNCE && pvp::grab_event(2) == pvp::EV_TACKLE && pvp::grab_event(3) == pvp::EV_POUND && pvp::grab_event(4) == pvp::EV_DFA && pvp::grab_event(5) == pvp::EV_DROPKICK);
         auto kept = config::cfg;
         config::cfg = config::Config();
-        config::cfg.pvp.evade[2] = config::EVADE_DODGE, config::cfg.pvp.kill_delay = 4.5f;
+        config::cfg.pvp.evade[2] = config::EVADE_DODGE, config::cfg.pvp.kill_delay = 4.5f, config::cfg.pvp.aim_angle = 35;
         config::save("selftest_pvp.ini"), config::cfg = config::Config(), config::load("selftest_pvp.ini");
+        CHECK(config::cfg.pvp.aim_angle == 35);
         CHECK(config::cfg.pvp.evade[2] == config::EVADE_DODGE && config::cfg.pvp.kill_delay == 4.5f && config::cfg.pvp.evade[1] == config::EVADE_AIM_UV);
         remove("selftest_pvp.ini");
         config::cfg = config::Config();
@@ -1236,10 +1329,11 @@ int main(int argc, char** argv) {
             VirtualFree(code, 0, MEM_RELEASE);
         }
         CHECK((uintptr_t)lobby::can_change_fn == game::g.base + 0x91e1a0 && lobby::vt_settings == game::g.base + 0x14b8b30);
-        CHECK(lobby::pvp_field == 0x8f8 && lobby::vt_level && !lobby::pvp_flag());
-        CHECK(lobby::pvp_step(true, true, false, false) == lobby::PVP_SET && lobby::pvp_step(true, true, true, true) == lobby::PVP_KEEP);
-        CHECK(lobby::pvp_step(true, false, true, true) == lobby::PVP_CLEAR && lobby::pvp_step(true, false, false, true) == lobby::PVP_KEEP);
-        CHECK(lobby::pvp_step(false, true, false, false) == lobby::PVP_KEEP && lobby::pvp_step(false, false, true, true) == lobby::PVP_KEEP);
+        CHECK(lobby::pvp_field == 0x8f8 && lobby::object_id && lobby::change_owner && !lobby::own_pvp_player());
+        CHECK(lobby::pvp_step(true, false, true, false) == lobby::PVP_WRITE && lobby::pvp_step(true, false, true, true) == lobby::PVP_KEEP);
+        CHECK(lobby::pvp_step(false, false, true, false) == lobby::PVP_TAKE && lobby::pvp_step(true, true, true, false) == lobby::PVP_WRITE);
+        CHECK(lobby::pvp_step(true, true, true, true) == lobby::PVP_GIVE_BACK && lobby::pvp_step(false, false, true, true) == lobby::PVP_KEEP);
+        CHECK(lobby::pvp_step(false, false, false, true) == lobby::PVP_TAKE && lobby::pvp_step(true, false, false, false) == lobby::PVP_KEEP);
         lobby::Session session;
         CHECK(!lobby::read_session(session) && !lobby::write_setting(lobby::VISIBILITY, 4) && !lobby::can_change);
         CHECK(lobby::valid_setting(lobby::PLAYERS, lobby::COOPS) && !lobby::valid_setting(lobby::PLAYERS, 0) && !lobby::valid_setting(lobby::DIFFICULTY, 1) && !lobby::valid_setting(lobby::VISIBILITY, 5));
@@ -2127,6 +2221,7 @@ int main(int argc, char** argv) {
         config::cfg.survivor_glow["uv"] = {true, {1.0f, 0.0f, 0.0f}};
         config::cfg.btz_colors["horde_spit"] = {true, {0.0f, 0.5f, 1.0f}};
         config::cfg.crosshair = {true, false, config::CIRCLE, 12, 3, 5, 0.8f, {0.1f, 0.2f, 0.3f}};
+        config::cfg.rope.on = true, config::cfg.rope.style = config::DOT, config::cfg.rope.blocked[1] = 0.25f, config::cfg.health_100 = true;
         config::cfg.texts["btz_pounce_interrupted"] = "Nope, line\none, a=b \\ done";
         config::cfg.texts["HUDMessage_BTZDeath_Killer"] = "Zabi\xc5\x82" "e\xc5\x9b %s";
         CHECK(config::save(path));
@@ -2138,6 +2233,8 @@ int main(int argc, char** argv) {
         CHECK(config::cfg.survivor_glow["uv"].on && config::cfg.survivor_glow["uv"].color[0] == 1.0f);
         CHECK(config::cfg.btz_colors.size() == 1 && config::cfg.btz_colors["horde_spit"].on && config::cfg.btz_colors["horde_spit"].color[1] == 0.5f);
         CHECK(config::color_of("btz.horde_spit") == config::cfg.btz_colors["horde_spit"].color && !config::color_of("btz.missing"));
+        CHECK(config::cfg.rope.on && config::cfg.rope.style == config::DOT && config::cfg.rope.blocked[1] == 0.25f && config::cfg.rope.ready[1] == 1.0f && config::cfg.health_100);
+        CHECK(config::color_of("rope_blocked") == config::cfg.rope.blocked);
         const auto& x = config::cfg.crosshair;
         CHECK(x.on && !x.outline && x.style == config::CIRCLE && x.size == 12 && x.gap == 5 && x.opacity == 0.8f && x.color[2] == 0.3f);
         CHECK(config::color_of("hud.radar") == config::cfg.hud_parts["radar"].color && config::color_of("glow.uv") == config::cfg.survivor_glow["uv"].color);
@@ -2294,6 +2391,39 @@ int main(int argc, char** argv) {
         visuals::forget_hud();
         CHECK(!visuals::hud_found() && stamina_bar.color[0] == 0.9f && dead_writes == 0 && radar.opacity == 0.7f);
         visuals::opacity_original = saved_opacity;
+
+        {
+            FakeElement idle{FAKE_VT, "G_Default", visuals::UI_NONE}, ready{FAKE_VT, "G_Valid", visuals::UI_NONE}, blocked{FAKE_VT, "G_Invalid", visuals::UI_NONE};
+            FakeElement group{FAKE_VT, "G_Group", visuals::UI_NONE}, reticle{FAKE_VT, "HudRopeReticle", visuals::UI_NONE}, hud{FAKE_VT, "HUD_DI", visuals::UI_NONE};
+            FakeElement dot{FAKE_VT, "I_Dot", visuals::UI_VIEW};
+            group.children = {&blocked, &ready, &idle, &dot}, reticle.children = {&group}, hud.children = {&reticle};
+            visuals::find_hud((uintptr_t)&hud);
+            blocked.visible = ready.visible = false;
+            CHECK(visuals::rope_state() == visuals::ROPE_IDLE);
+            idle.visible = false, blocked.visible = true;
+            CHECK(visuals::rope_state() == visuals::ROPE_BLOCKED);
+            blocked.visible = false, ready.visible = true;
+            CHECK(visuals::rope_state() == visuals::ROPE_READY);
+            reticle.visible = false;
+            CHECK(visuals::rope_state() == visuals::ROPE_HIDDEN);
+            visuals::forget_hud();
+            CHECK(visuals::rope_state() == visuals::ROPE_HIDDEN);
+        }
+        {
+            static float seen[4];
+            auto saved_show = std::exchange(visuals::show_health_original, [](uintptr_t, const uint8_t* state) { memcpy(seen, state, sizeof seen); });
+            const float real[4] = {137.5f, 275, 3, 4};
+            config::cfg.health_100 = false;
+            visuals::show_health_hook(0, (const uint8_t*)real);
+            CHECK(seen[0] == 137.5f && seen[1] == 275);
+            config::cfg.health_100 = true;
+            visuals::show_health_hook(0, (const uint8_t*)real);
+            CHECK(seen[0] == 50 && seen[1] == 100 && seen[2] == 3 && seen[3] == 4 && real[0] == 137.5f);
+            CHECK(visuals::health_as_100({5, 0}).now == 5 && visuals::health_as_100({0, 275}).now == 0);
+            visuals::show_health_original = saved_show;
+            auto show = game::find_code((uintptr_t)m, visuals::SHOW_HEALTH_CODE, 2);
+            CHECK(show.size() == 1 && !memcmp((const void*)show[0], visuals::SHOW_HEALTH_PROLOGUE, sizeof visuals::SHOW_HEALTH_PROLOGUE));
+        }
 
         config::cfg.hud_parts.erase("radar");
         CHECK(visuals::looks_missing());
@@ -2799,6 +2929,108 @@ int main(int argc, char** argv) {
         CHECK(config::cfg.cheat_keys.size() == 2 && config::cfg.cheat_keys["go_last_position"] == 117 && config::cfg.cheat_keys["save_position"] == 116);
         remove(old.c_str());
         config::cfg = kept;
+    }
+
+    {
+        using namespace textures;
+        const uint32_t RED = 0xff0000ff, CLEAR = 0;
+        Image img(4, 4);
+        stroke(img, 0, 0, 3, 3, 1, RED);
+        CHECK(img.at(0, 0) == RED && img.at(2, 2) == RED && img.at(1, 0) == CLEAR);
+        stamp(img, 0, 3, 3, RED);
+        CHECK(img.at(1, 2) == RED && img.at(0, 2) == RED && img.at(2, 3) == CLEAR);
+        Image area(3, 3);
+        for (int i = 0; i < 3; i++) area.at(1, i) = RED;
+        fill(area, 0, 0, 0x80ffffff);
+        CHECK(area.at(0, 2) == 0x80ffffff && area.at(1, 1) == RED && area.at(2, 0) == CLEAR);
+        fill(area, 9, 9, RED);
+        Image half(2, 1);
+        half.at(0, 0) = RED;
+        CHECK(scaled(half, 1, 1).at(0, 0) == 0x7f0000ff && scaled(half, 4, 2).at(1, 1) == RED && scaled(half, 4, 2).at(2, 0) == CLEAR && scaled({}, 4, 4).empty());
+        CHECK(file_key("Legend_Emblem_5.PNG") == "legend_emblem_5" && file_key("a/b:c.dds") == "a_b_c");
+        auto kept_customs = std::exchange(customs, {});
+        half.at(1, 0) = 0x40302010;
+        CHECK(keep_custom("selftest_icon", half) && keep_custom("legend_emblem_99", img));
+        customs.clear();
+        load_customs();
+        CHECK(customs.count("selftest_icon") && customs["selftest_icon"].image.px == half.px && customs["selftest_icon"].image.w == 2);
+        CHECK(custom_for("legend_emblem_small_99") && custom_for("legend_emblem_small_99") == custom_for("legend_emblem_99") && !custom_for("legend_emblem_small_98"));
+        std::ofstream(png_path("selftest_broken")) << "not a picture";
+        load_customs();
+        CHECK(!customs.count("selftest_broken"));
+        CHECK(forget_custom("selftest_icon") && forget_custom("legend_emblem_99") && forget_custom("selftest_broken") && !customs.count("selftest_icon"));
+        RemoveDirectoryA(folder().c_str());
+        customs = std::move(kept_customs);
+
+        CHECK(textures::locate((uintptr_t)GetModuleHandleA("engine_x64_rwdi.dll")));
+        auto saved = std::make_tuple(vt_piece, vt_texture, texture_list);
+        vt_piece = w.alloc(8), vt_texture = w.alloc(8), texture_list = w.alloc(0x20);
+        auto text = [&](const char* s) {
+            uintptr_t at = w.alloc(strlen(s) + 1);
+            memcpy((void*)at, s, strlen(s) + 1);
+            return at;
+        };
+        uintptr_t sheet = w.alloc(0x80), items = w.alloc(16);
+        w.put<uintptr_t>(sheet, vt_texture), w.put<uintptr_t>(sheet + TEXTURE_NAME, text("hud_dw.dds"));
+        w.put<uintptr_t>(items, sheet), w.put<uintptr_t>(items + 8, 0x1234);
+        w.put<uintptr_t>(texture_list + LIST_ITEMS, items), w.put<uint32_t>(texture_list + LIST_COUNT, 2);
+        auto node = [&](const char* name, Rect r, uintptr_t left, uintptr_t right) {
+            uintptr_t n = w.alloc(0x40) + 0x18, piece = w.alloc(0x60);
+            w.put<uintptr_t>(piece, vt_piece), w.put<uintptr_t>(piece + PIECE_TEXTURE, sheet), w.put<Rect>(piece + PIECE_SHEET_W, r);
+            w.put<uintptr_t>(n + NODE_NAME, text(name)), w.put<uintptr_t>(n + NODE_VALUE, piece);
+            w.put<uintptr_t>(n + NODE_LEFT, left), w.put<uintptr_t>(n + NODE_RIGHT, right);
+            return n;
+        };
+        uintptr_t left = node("health_icon", {2048, 2048, 779, 827, 1634, 1682}, 0, 0), right = node("whole", {256, 4, 0, 256, 0, 4}, 0, 0);
+        uintptr_t tree = node("legend_xp_bg", {2048, 2048, 1773, 1653, 144, 264}, left, right), manager = w.alloc(0x400), engine_ui = w.alloc(0x40), root = w.alloc(0x20);
+        w.put<uintptr_t>(manager + UI_TREE, tree), w.put<uintptr_t>(engine_ui + UI_MANAGER, manager), w.put<uintptr_t>(root + visuals::UI_ENGINE_OBJECT, engine_ui);
+        uintptr_t saved_root = std::exchange(visuals::hud_root, root);
+        auto hud = list_pictures(true), world = list_pictures(false);
+        CHECK(hud.size() == 3 && hud[0].name == "health_icon" && world.size() == 1 && world[0].name == "hud_dw.dds");
+        Place p;
+        CHECK(place_of(hud[0], p) && p.x == 779 && p.y == 1634 && p.w == 48 && p.h == 48 && p.sheet_w == 2048 && !p.whole && p.texture == sheet);
+        CHECK(place_of(hud[1], p) && p.x == 1653 && p.w == 120 && place_of(hud[2], p) && p.whole && place_of(world[0], p) && p.whole);
+        ID3D11Device* device = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        for (auto driver : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
+            if (!device) D3D11CreateDevice(nullptr, driver, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+        printf("d3d11 device for the texture test: %s\n", device ? "yes" : "no");
+        if (device) {
+            use_device(device, context);
+            const uint32_t BLUE = 0xffff0000, GREEN = 0xff00ff00, HALF = 0x80402010;
+            Image game(2048, 2048, HALF);
+            stroke(game, 779, 1634, 779, 1634, 1, BLUE);
+            auto* original = make_texture(2048, 2048, false, false);
+            upload(original, game, 0, 0);
+            auto *linear = view_of(original, false), *color = view_of(original, true);
+            uintptr_t render = w.alloc(0x40);
+            for (int at : {RENDER_ACTIVE, RENDER_OWN}) w.put<uintptr_t>(render + at, (uintptr_t)linear);
+            for (int at : {RENDER_ACTIVE_COLOR, RENDER_OWN_COLOR}) w.put<uintptr_t>(render + at, (uintptr_t)color);
+            w.put<uintptr_t>(sheet + TEXTURE_RENDER, render);
+            Image read = read_picture(hud[0]);
+            CHECK(read.w == 48 && read.h == 48 && read.at(0, 0) == BLUE && read.at(1, 0) == HALF && read.at(47, 47) == HALF);
+            auto kept_config = config::cfg;
+            kept_customs = std::exchange(customs, {});
+            bool kept_loaded = std::exchange(customs_loaded, true);
+            customs["health_icon"] = {Image(96, 96, GREEN), ++last_version};
+            config::cfg.custom_textures = true;
+            keep();
+            uintptr_t mine = game::rdv<uintptr_t>(render + RENDER_ACTIVE);
+            CHECK(mine != (uintptr_t)linear && game::rdv<uintptr_t>(render + RENDER_ACTIVE_COLOR) != (uintptr_t)color && game::rdv<uintptr_t>(render + RENDER_OWN) == (uintptr_t)linear);
+            w.put<uintptr_t>(render + RENDER_OWN, mine);
+            Image replaced = read_picture(hud[0]), untouched = read_picture(hud[1]);
+            w.put<uintptr_t>(render + RENDER_OWN, (uintptr_t)linear);
+            CHECK(replaced.at(0, 0) == GREEN && replaced.at(47, 47) == GREEN && untouched.at(5, 5) == HALF);
+            config::cfg.custom_textures = false;
+            keep();
+            CHECK(game::rdv<uintptr_t>(render + RENDER_ACTIVE) == (uintptr_t)linear && game::rdv<uintptr_t>(render + RENDER_ACTIVE_COLOR) == (uintptr_t)color && sheets.empty());
+            config::cfg = kept_config, customs = std::move(kept_customs), customs_loaded = kept_loaded;
+            use_device(nullptr, nullptr);
+        }
+        w.put<uintptr_t>(sheet, 0);
+        CHECK(!place_of(hud[0], p) && !place_of(world[0], p) && list_pictures(false).empty());
+        visuals::hud_root = saved_root;
+        std::tie(vt_piece, vt_texture, texture_list) = saved;
     }
 
     CHECK(config::profile_name("  PvP: hunter/../x  ") == "PvP hunterx");

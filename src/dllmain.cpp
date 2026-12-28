@@ -19,6 +19,7 @@
 #if !FATRAINER_VISUALS
 #include "net_win.h"
 #include "pvp.h"
+#include "aim.h"
 #include "dlc.h"
 #include "../installer/logic.h"
 #if !FATRAINER_VISUALS
@@ -206,6 +207,7 @@ static void init_imgui(IDXGISwapChain* sc) {
     logf("overlay: imgui ok");
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_dev, g_ctx);
+    textures::use_device(g_dev, g_ctx);
     logf("overlay: backends ok");
     oWndProc = (WNDPROC)SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc);
     g_ready = true;
@@ -445,6 +447,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     }
     if (g_ready && (esp || cheats::players_wanted())) cheats::track_players();
     if (g_ready && !g_open) pvp::auto_evade();
+    if (g_ready && (cheats::is_on("silent_aim") || cheats::is_on("spit_aim"))) aim::track();
     if (g_ready) pvp::auto_kill();
     if (g_ready) lobby::apply_pvp();
     if (g_ready) pvp::forget_dodged(cheats::local_object(), cheats::now_seconds());
@@ -465,18 +468,20 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     }
     if (g_ready) visuals::spin_rainbows(GetTickCount64() / 1000.0);
     if (g_ready) visuals::keep_hud(logf);
+    if (g_ready) textures::keep();
     bool previewing = g_ready && menu::previewing();
     float shown = g_ready ? menu::presence(g_open && !previewing) : 0;
     float notice = g_outdated.empty() ? 0 : update_notice_alpha();
     bool toast_only = g_ready && shown <= 0 && toast_showing();
     bool crosshair = g_ready && config::cfg.crosshair.on && visuals::game_crosshair_shown();
+    int rope = g_ready && config::cfg.rope.on ? visuals::rope_state() : visuals::ROPE_HIDDEN;
 #if FATRAINER_VISUALS
     bool wheel = false, active_list = false;
 #else
     bool wheel = g_ready && (g_wheel_held || menu::g_wheel_sample || menu::g_wheel_shown > 0);
     bool active_list = g_ready && shown <= 0 && config::cfg.active_list && cheats::active_count() > 0;
 #endif
-    if (g_ready && (shown > 0 || esp || notice > 0 || toast_only || crosshair || previewing || wheel || active_list)) {
+    if (g_ready && (shown > 0 || esp || notice > 0 || toast_only || crosshair || rope >= 0 || previewing || wheel || active_list)) {
         ImGuiIO& io = ImGui::GetIO();
         io.MouseDrawCursor = false;
         ImGui_ImplDX11_NewFrame();
@@ -489,7 +494,8 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
             begin_passive_frame(sc);
         }
         ImGui::NewFrame();
-        if (crosshair) menu::draw_crosshair_overlay();
+        if (crosshair) menu::draw_crosshair_overlay(config::cfg.crosshair);
+        if (rope >= 0) menu::draw_crosshair_overlay(menu::rope_look(rope));
 #if !FATRAINER_VISUALS
         if (esp) menu::draw_esp();
         if (active_list) menu::draw_active_list();
@@ -742,6 +748,8 @@ static void main_thread() {
     visuals::locate((uintptr_t)gamedll);
     logf("hud colors: %s, color hooks %d/5, hide hook %s", visuals::locate_engine(engine) && visuals::hud_element_offset >= 0 ? "ready" : "not found", visuals::install_color_hooks(engine, gamedll), visuals::install_opacity_hook(engine) ? "ok" : "missing");
     logf("fov hooks: %s", visuals::install_fov_hooks(gamedll) ? "ok" : "not found");
+    logf("custom textures: %s", textures::locate((uintptr_t)engine) ? "ready" : "not found");
+    logf("health display: %s", visuals::install_health_hook((uintptr_t)gamedll) ? "ok" : "not found");
 #if FATRAINER_DEV
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif
@@ -800,6 +808,8 @@ static void main_thread() {
     pvp::locate((uintptr_t)gamedll);
     lobby::locate((uintptr_t)gamedll);
     bool spikes_hooked = pvp::install();
+    logf("aim hooks: %s", aim::install((uintptr_t)gamedll) ? "ok" : "not found");
+    logf("missions: %s", progress::locate((uintptr_t)gamedll) ? "ok" : "not found");
     auto hook_state = [](bool hooked, uintptr_t fn) { return hooked ? "hooked" : fn ? "unexpected code" : "not found"; };
     logf("pvp hooks: %s (spike start %s, spike search %s, slow motion %s, grabs %s, knock-backs %s)", spikes_hooked ? "ok" : "incomplete",
          hook_state(pvp::spike_start_original, pvp::spike_start_fn), hook_state(pvp::spike_search_original, pvp::spike_search_fn),
@@ -819,6 +829,8 @@ static void main_thread() {
     visuals::locate((uintptr_t)gamedll);
     logf("hud colors: %s, color hooks %d/5, hide hook %s", visuals::locate_engine(engine) && visuals::hud_element_offset >= 0 ? "ready" : "not found", visuals::install_color_hooks(engine, gamedll), visuals::install_opacity_hook(engine) ? "ok" : "missing");
     logf("fov hooks: %s", visuals::install_fov_hooks(gamedll) ? "ok" : "not found");
+    logf("custom textures: %s", textures::locate((uintptr_t)engine) ? "ready" : "not found");
+    logf("health display: %s", visuals::install_health_hook((uintptr_t)gamedll) ? "ok" : "not found");
 #if FATRAINER_DEV
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif

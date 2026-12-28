@@ -1,10 +1,12 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
 #include "announce.h"
 #include "cheats.h"
 #include "detect.h"
+#include "pvp.h"
 
 namespace lobby {
 
@@ -156,9 +158,13 @@ const int MARK_CHANGED_SLOT = 3, SETTING_CHANGED_SLOT = 0x7d0 / 8, UPDATE_LOBBY_
 const int NO_COOPS = 2, COOPS = 3;
 const char* const CAN_CHANGE_CODE = "48 83 EC 28 48 8B 0D ? ? ? ? 48 8B 81 40 05 00 00 48 85 C0 75 07 B0 01";
 const char* const SET_PVP_CODE = "0F B6 86 95 00 00 00 48 8B 74 24 60 88 83 ? ? ? ? 48 8B 5C 24 58";
-const int SET_PVP_FIELD_AT = 14, LEVEL_OBJECT = 0x9d8;
+const int SET_PVP_FIELD_AT = 14, CREATOR_IN_ID = 6;
+const DWORD PVP_STEP_MS = 500;
 inline int pvp_field = -1;
-inline uintptr_t vt_level = 0;
+using ObjectIdFn = void*(__fastcall*)(uintptr_t object, uint64_t* id);
+using ChangeOwnerFn = void(__fastcall*)(uintptr_t object, int owner);
+inline ObjectIdFn object_id = nullptr;
+inline ChangeOwnerFn change_owner = nullptr;
 inline std::atomic<bool> pvp_wanted{false};
 inline uintptr_t vt_settings = 0;
 inline bool(__fastcall* can_change_fn)() = nullptr;
@@ -169,7 +175,10 @@ struct Session { int visibility, difficulty, players, invasion, frequency; };
 inline void locate(uintptr_t base) {
     vt_settings = game::find_vtable(base, "LobbySettings");
     if (auto hits = game::find_code(base, CAN_CHANGE_CODE, 2); hits.size() == 1) can_change_fn = (bool(__fastcall*)())hits[0];
-    vt_level = game::find_vtable(base, "LevelDI");
+    if (HMODULE engine = GetModuleHandleA("engine_x64_rwdi.dll")) {
+        object_id = (ObjectIdFn)GetProcAddress(engine, "?ReplGetId@IGSObject@@QEBA?AUCObjectId@Repl@Net@@XZ");
+        change_owner = (ChangeOwnerFn)GetProcAddress(engine, "?ChangeNetOwner@IGSObject@@QEAAXH@Z");
+    }
     if (auto hits = game::find_code(base, SET_PVP_CODE, 2); hits.size() == 1) pvp_field = game::rdv<int32_t>(hits[0] + SET_PVP_FIELD_AT, -1);
 }
 
@@ -215,36 +224,58 @@ inline bool write_setting(int field, int value) {
     return true;
 }
 
-inline uintptr_t pvp_flag() {
-    uintptr_t logical = cheats::logical_level(), level = logical ? game::rdv<uintptr_t>(logical + LEVEL_OBJECT) : 0;
-    return level && vt_level && pvp_field > 0 && game::rdv<uintptr_t>(level) == vt_level ? level + pvp_field : 0;
+inline uintptr_t own_pvp_player() {
+    uintptr_t level = cheats::logical_level(), mine = level ? game::rdv<uintptr_t>(level + cheats::LOGICAL_PLAYER) : 0;
+    return mine && pvp_field > 0 && game::g.vt_logical_player && game::rdv<uintptr_t>(mine) == game::g.vt_logical_player ? mine : 0;
 }
 
 inline bool pvp_on() {
-    uintptr_t flag = pvp_flag();
-    return flag && game::rdv<uint8_t>(flag);
+    uintptr_t mine = own_pvp_player();
+    return mine && game::rdv<uint8_t>(mine + pvp_field);
 }
 
-enum PvpStep { PVP_KEEP, PVP_SET, PVP_CLEAR };
+enum PvpStep { PVP_KEEP, PVP_WRITE, PVP_TAKE, PVP_GIVE_BACK };
 
-inline PvpStep pvp_step(bool host, bool wanted, bool ours, bool on) {
-    if (!host || wanted == on) return PVP_KEEP;
-    return wanted ? PVP_SET : ours ? PVP_CLEAR : PVP_KEEP;
+inline PvpStep pvp_step(bool owned, bool taken, bool wanted, bool on) {
+    if (on != wanted) return owned ? PVP_WRITE : PVP_TAKE;
+    return owned && taken ? PVP_GIVE_BACK : PVP_KEEP;
 }
 
 inline void apply_pvp() {
-    static bool ours = false;
-    if (!pvp_wanted && !ours) return;
-    uintptr_t flag = pvp_flag();
-    if (!flag) return;
+    static bool active = false;
+    static std::vector<uintptr_t> taken;
+    static DWORD stepped_at = 0;
+    bool wanted = pvp_wanted;
+    if ((!wanted && !active) || GetTickCount() - stepped_at < PVP_STEP_MS) return;
+    stepped_at = GetTickCount();
+    uintptr_t mine = own_pvp_player();
     Session s;
-    bool host = can_change_fn && read_session(s) && can_change_fn();
-    PvpStep step = pvp_step(host, pvp_wanted, ours, game::rdv<uint8_t>(flag));
-    if (step != PVP_KEEP) {
-        game::wr<uint8_t>(flag, step == PVP_SET);
-        cheats::logf_hook("lobby: player pvp %s", step == PVP_SET ? "on" : "off");
+    if (!mine || !can_change_fn || !read_session(s) || !can_change_fn()) return active = false, taken.clear();
+    auto players = cheats::logical_players();
+    if (std::find(players.begin(), players.end(), mine) == players.end()) players.push_back(mine);
+    taken.erase(std::remove_if(taken.begin(), taken.end(), [&](uintptr_t p) { return std::find(players.begin(), players.end(), p) == players.end(); }), taken.end());
+    bool settled = true;
+    for (uintptr_t p : players) {
+        auto held = std::find(taken.begin(), taken.end(), p);
+        const char* who = p == mine ? "you" : "another player";
+        PvpStep step = pvp_step(game::rdv<uint8_t>(p + cheats::REPL_OWNED), held != taken.end(), wanted, game::rdv<uint8_t>(p + pvp_field));
+        settled &= step == PVP_KEEP;
+        if (step == PVP_WRITE) {
+            game::wr<uint8_t>(p + pvp_field, wanted);
+            if (pvp::send_now) pvp::send_now(p);
+            cheats::logf_hook("lobby: player pvp %s for %s", wanted ? "on" : "off", who);
+        } else if (step == PVP_TAKE && object_id && change_owner && cheats::request_ownership) {
+            if (held == taken.end()) taken.push_back(p), cheats::logf_hook("lobby: player pvp asks for the flag of %s", who);
+            cheats::request_ownership(p);
+        } else if (step == PVP_GIVE_BACK) {
+            uint64_t id = 0;
+            object_id(p, &id);
+            change_owner(p, ((uint16_t*)&id)[CREATOR_IN_ID / 2]);
+            taken.erase(held);
+            cheats::logf_hook("lobby: player pvp gave the flag back to %s", who);
+        }
     }
-    ours = host && pvp_wanted;
+    active = wanted || !settled;
 }
 
 }

@@ -171,7 +171,7 @@ inline void session_settings_card() {
     bool locked = !lobby::can_change;
     if (locked) note("Only the host can change these.");
     ImGui::BeginDisabled(locked);
-    if (lobby::pvp_flag()) {
+    if (lobby::own_pvp_player()) {
         bool pvp_on = locked ? lobby::pvp_on() : lobby::pvp_wanted.load();
         if (switch_row("Player PvP", "Survivors in your game can hurt each other", pvp_on))
             lobby::pvp_wanted = pvp_on, toast(pvp_on ? "Player PvP on" : "Player PvP off");

@@ -925,11 +925,69 @@ inline void locate(uintptr_t gamedll) {
     hud_element_offset = game::g.vt_hud ? game::base_offset(gamedll, game::g.vt_hud, "IUIElement") : -1;
 }
 
+inline bool hud_wanted = false;
+
 inline bool hud_colors_on() {
     if (config::cfg.hud_tint.on) return true;
     for (auto& [key, h] : config::cfg.hud_parts)
         if (h.on || h.hidden) return true;
     return false;
+}
+
+enum RopeState { ROPE_HIDDEN = -1, ROPE_IDLE, ROPE_READY, ROPE_BLOCKED };
+
+inline RopeState rope_state_in(uintptr_t element, int depth) {
+    static const char* const GROUPS[] = {"G_Default", "G_Valid", "G_Invalid"};
+    const int ROPE_DEPTH = 3;
+    if (depth > ROPE_DEPTH || !ui_alive(element) || !ui.shown(element)) return ROPE_HIDDEN;
+    for (int i = 0, n = ui.children_count(element); i < n; i++) {
+        uintptr_t c = ui.child(element, i);
+        if (!ui_alive(c)) continue;
+        std::string name = ui.name_of(c);
+        for (int g = 0; g < 3; g++)
+            if (name == GROUPS[g] && ui.shown(c)) return (RopeState)g;
+        if (RopeState inner = rope_state_in(c, depth + 1); inner != ROPE_HIDDEN) return inner;
+    }
+    return ROPE_HIDDEN;
+}
+
+inline RopeState rope_state() {
+    if (!ui.shown || !ui.children_count) return ROPE_HIDDEN;
+    for (auto& r : hud_roots)
+        if (!strcmp(HUD_PARTS[r.part].key, "rope") && ui.vtable_of(r.element) == r.vtable)
+            if (RopeState s = rope_state_in(r.element, 0); s != ROPE_HIDDEN) return s;
+    return ROPE_HIDDEN;
+}
+
+struct HealthShown { float now, max; };
+using ShowHealthFn = void(__fastcall*)(uintptr_t indicator, const uint8_t* state);
+inline ShowHealthFn show_health_original = nullptr;
+const size_t HEALTH_STATE_SIZE = 16;
+const char* const SHOW_HEALTH_CODE = "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 48 8B EC 48 83 EC 70 F3 0F 10 81 E0 00 00 00 48 8B FA 0F 2E 02";
+inline const uint8_t SHOW_HEALTH_PROLOGUE[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18};
+
+inline HealthShown health_as_100(HealthShown h) {
+    const float SHOWN_MAX = 100;
+    return h.max > 0 ? HealthShown{h.now * SHOWN_MAX / h.max, SHOWN_MAX} : h;
+}
+
+inline void __fastcall show_health_hook(uintptr_t indicator, const uint8_t* state) {
+    if (!config::cfg.health_100) return show_health_original(indicator, state);
+    alignas(8) uint8_t copy[HEALTH_STATE_SIZE];
+    memcpy(copy, state, sizeof copy);
+    HealthShown h;
+    memcpy(&h, copy, sizeof h);
+    h = health_as_100(h);
+    memcpy(copy, &h, sizeof h);
+    show_health_original(indicator, copy);
+}
+
+inline bool install_health_hook(uintptr_t gamedll) {
+    if (show_health_original) return true;
+    auto hits = game::find_code(gamedll, SHOW_HEALTH_CODE, 2);
+    if (hits.size() == 1)
+        if (uintptr_t t = game::detour(hits[0], SHOW_HEALTH_PROLOGUE, sizeof SHOW_HEALTH_PROLOGUE, (void*)show_health_hook)) show_health_original = (ShowHealthFn)t;
+    return show_health_original != nullptr;
 }
 
 inline bool game_crosshair_shown() {
@@ -977,7 +1035,7 @@ inline bool colored_texts() {
 inline void keep_hud(void (*log)(const char*, ...)) {
     static bool was_on = false;
     static DWORD walked_at = 0;
-    bool colors = hud_colors_on(), on = colors || colored_texts();
+    bool colors = hud_colors_on(), on = colors || colored_texts() || config::cfg.crosshair.on || config::cfg.rope.on || hud_wanted;
     if ((!on && !was_on) || !ui.children_count) return;
     if (!hud_root || rdv<uintptr_t>(hud_root) != hud_root_vtable) {
         uintptr_t root = live_hud_root();

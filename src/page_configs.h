@@ -272,6 +272,7 @@ inline std::string visual_summary(const std::string& name) {
     struct Part { const char* key; const char* label; bool keyed; };
     static const Part PARTS[] = {{"esp", "Player ESP", false}, {"uv_light", "UV light", false}, {"hunter_glow", "Night Hunter glow", false},
                                  {"hud_tint", "HUD tint", false}, {"hud", "HUD colors", true}, {"crosshair", "Crosshair", false},
+                                 {"rope_reticle", "Grappling hook reticle", false}, {"health_100", "Health out of 100", false}, {"custom_textures", "Custom textures", false},
                                  {"survivor_glow", "Survivor glow", true}, {"btz_color", "Night Hunter colors", true}};
     std::vector<std::string> parts;
     auto add = [&](const std::string& label) {
@@ -441,10 +442,10 @@ inline void new_visual_config_tile(float w, float h) {
 inline void visual_configs_card() {
     begin_card("visual_configs", "VISUAL CONFIGS");
 #if FATRAINER_VISUALS
-    note("A visual config keeps your colors, glow, HUD, crosshair, field of view and screen settings. "
+    note("A visual config keeps your colors, glow, HUD, crosshairs, health display, field of view and screen settings. "
          "Your visual configs are saved in fatrainer_visual_configs next to the game.");
 #else
-    note("A visual config keeps your Player ESP, colors, glow, HUD, crosshair, field of view and screen settings. Loading one never changes your cheats. "
+    note("A visual config keeps your Player ESP, colors, glow, HUD, crosshairs, health display, field of view and screen settings. Loading one never changes your cheats. "
          "Your visual configs are saved in fatrainer_visual_configs next to the game.");
 #endif
     ImGui::Dummy({0, S(4)});

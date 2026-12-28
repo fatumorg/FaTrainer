@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.0 b31
+
+Lobby Update
+
+- New: Progress page. It shows what is left for 100%: story and side missions, collectables with the missing ones, and Steam achievements.
+- New: Go back on the Progress page restarts a started or finished mission from its beginning. Every mission that follows from it has to be played again, so FaTrainer first copies your save to fatrainer_saves in the game folder. Works when you are the host.
+- New: Silent aim on the Survivor page. Your arrows, bolts and bullets fly to the Night Hunter without moving your view.
+- New: Spit aimbot on the Night Hunter page. Your spit flies to the survivor nearest to where you aim. Both have an aim angle.
+- New: custom textures in Visuals. Replace the game's icons, such as the legend level icons, with your own pictures or draw on them.
+- New: show health out of 100 in Visuals. Only the number on screen changes, not the damage you take.
+- New: custom grappling hook reticle in Visuals.
+- Fixed: the custom crosshair did not appear unless a HUD color or a hidden HUD part was also set.
+- This is a beta build. These changes were checked by the self test, in menu previews and against the game's files, not yet in a running game.
+
+## 3.0 b30
+
+Lobby Update
+
+- Fixed: the Player PvP switch from b29 never showed up. The game keeps the setting for each player, not for the session, so FaTrainer looked in the wrong place.
+- Changed: as host, Player PvP now sets it for every survivor in your game, also for those who join later.
+- This is a beta build. This change was checked by the self test and against the game's files, not yet in a session with another player.
+
 ## 3.0 b29
 
 Lobby Update

@@ -4,11 +4,13 @@
 #include "app.h"
 #include "brand.h"
 #include "color.h"
+#include "textures.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #if !FATRAINER_VISUALS
 #include "dlc.h"
 #include "lobby.h"
+#include "progress.h"
 #include "pvp.h"
 #include "teleport.h"
 #endif
@@ -1968,23 +1970,30 @@ inline void draw_crosshair(ImDrawList* dl, ImVec2 c, const config::Crosshair& x,
     }
 }
 
-inline void draw_crosshair_overlay() {
+inline void draw_crosshair_overlay(const config::Crosshair& x) {
     ImVec2 size = ImGui::GetIO().DisplaySize;
-    draw_crosshair(ImGui::GetBackgroundDrawList(), {std::floor(size.x / 2), std::floor(size.y / 2)}, config::cfg.crosshair, 1.0f);
+    draw_crosshair(ImGui::GetBackgroundDrawList(), {std::floor(size.x / 2), std::floor(size.y / 2)}, x, 1.0f);
 }
 
-inline bool crosshair_card() {
-    auto& x = config::cfg.crosshair;
+inline config::Crosshair rope_look(int state) {
+    config::Crosshair x = config::cfg.rope;
+    if (state == visuals::ROPE_READY) memcpy(x.color, config::cfg.rope.ready, sizeof x.color);
+    if (state == visuals::ROPE_BLOCKED) memcpy(x.color, config::cfg.rope.blocked, sizeof x.color);
+    return x;
+}
+
+inline bool hide_part_row(const char* label, const char* part) {
+    auto game = config::cfg.hud_parts.find(part);
+    bool hide = game != config::cfg.hud_parts.end() && game->second.hidden;
+    if (!switch_row(label, nullptr, hide)) return false;
+    auto& h = config::cfg.hud_parts[part];
+    if (game == config::cfg.hud_parts.end()) memcpy(h.color, config::cfg.accent, sizeof h.color);
+    h.hidden = hide;
+    return true;
+}
+
+inline bool crosshair_controls(config::Crosshair& x) {
     bool changed = false;
-    begin_card("crosshair", "CROSSHAIR");
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x, h = S(120);
-    auto* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, {p.x + w, p.y + h}, C(T.ground), R(10));
-    draw_crosshair(dl, {std::floor(p.x + w / 2), std::floor(p.y + h / 2)}, x, x.on ? 1.0f : 0.45f);
-    ImGui::Dummy({w, h + S(6)});
-    changed |= switch_row("Custom crosshair", "Draws your own crosshair in the middle of the screen whenever the game shows its crosshair.", x.on);
-    ImGui::BeginDisabled(!x.on);
     static const char* STYLES[config::CROSSHAIR_STYLES] = {"Cross", "Dot", "Circle", "Cross and dot"};
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Style");
@@ -2005,20 +2014,65 @@ inline bool crosshair_card() {
     ImGui::SetNextItemWidth(-1);
     float percent = x.opacity * 100;
     if (ImGui::SliderFloat("##opacity", &percent, 10, 100, "%.0f%%")) x.opacity = percent / 100, changed = true;
+    return changed;
+}
+
+inline bool color_row(const char* label, const char* key, float rgb[3]) {
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Color");
+    ImGui::TextUnformatted(label);
     beside_label(S(150), S(262));
-    changed |= color_field("crosshair", x.color);
+    return color_field(key, rgb);
+}
+
+inline void crosshair_stage(std::initializer_list<config::Crosshair> looks) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float w = ImGui::GetContentRegionAvail().x, h = S(120), cell = w / looks.size();
+    auto* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, {p.x + w, p.y + h}, C(T.ground), R(10));
+    int i = 0;
+    for (auto& x : looks) draw_crosshair(dl, {std::floor(p.x + cell * (i++ + 0.5f)), std::floor(p.y + h / 2)}, x, x.on ? 1.0f : 0.45f);
+    ImGui::Dummy({w, h + S(6)});
+}
+
+inline bool crosshair_card() {
+    auto& x = config::cfg.crosshair;
+    bool changed = false;
+    begin_card("crosshair", "CROSSHAIR");
+    crosshair_stage({x});
+    changed |= switch_row("Custom crosshair", "Draws your own crosshair in the middle of the screen whenever the game shows its crosshair.", x.on);
+    ImGui::BeginDisabled(!x.on);
+    changed |= crosshair_controls(x);
+    changed |= color_row("Color", "crosshair", x.color);
     ImGui::Dummy({0, S(2)});
     changed |= ImGui::Checkbox("Dark outline", &x.outline);
     ImGui::EndDisabled();
-    auto game = config::cfg.hud_parts.find("crosshair");
-    bool hide_game = game != config::cfg.hud_parts.end() && game->second.hidden;
-    if (switch_row("Hide the game's crosshair", nullptr, hide_game)) {
-        auto& h = config::cfg.hud_parts["crosshair"];
-        if (game == config::cfg.hud_parts.end()) memcpy(h.color, config::cfg.accent, sizeof h.color);
-        h.hidden = hide_game, changed = true;
-    }
+    changed |= hide_part_row("Hide the game's crosshair", "crosshair");
+    end_card();
+    return changed;
+}
+
+inline bool rope_card() {
+    auto& x = config::cfg.rope;
+    bool changed = false;
+    begin_card("rope_reticle", "GRAPPLING HOOK RETICLE");
+    crosshair_stage({rope_look(visuals::ROPE_IDLE), rope_look(visuals::ROPE_READY), rope_look(visuals::ROPE_BLOCKED)});
+    changed |= switch_row("Custom grappling hook reticle", "Draws your own reticle whenever the game shows the grappling hook's.", x.on);
+    ImGui::BeginDisabled(!x.on);
+    changed |= crosshair_controls(x);
+    changed |= color_row("Nothing aimed at", "rope_reticle", x.color);
+    changed |= color_row("Can grapple", "rope_ready", x.ready);
+    changed |= color_row("Cannot grapple", "rope_blocked", x.blocked);
+    ImGui::Dummy({0, S(2)});
+    changed |= ImGui::Checkbox("Dark outline", &x.outline);
+    ImGui::EndDisabled();
+    changed |= hide_part_row("Hide the game's reticle", "rope");
+    end_card();
+    return changed;
+}
+
+inline bool health_card() {
+    begin_card("health_display", "HEALTH DISPLAY");
+    bool changed = switch_row("Show health out of 100", "Full health reads 100 and damage shrinks to match. Your real health stays the same.", config::cfg.health_100);
     end_card();
     return changed;
 }
@@ -2540,6 +2594,8 @@ inline void texts_page() {
     if (changed) save_config();
 }
 
+#include "page_textures.h"
+
 inline void visuals_page() {
     bool changed = false;
 #if !FATRAINER_VISUALS
@@ -2582,7 +2638,10 @@ inline void visuals_page() {
     changed |= fov_card();
     changed |= screen_card();
     changed |= hud_colors_card();
+    changed |= health_card();
     changed |= crosshair_card();
+    changed |= rope_card();
+    changed |= textures_card();
     changed |= survivor_glow_card();
     changed |= btz_colors_card();
     if (changed) save_config();
@@ -2598,6 +2657,7 @@ inline void go_to(cheats::Vec3 to) {
 
 #include "page_teleport.h"
 #include "page_dlc.h"
+#include "page_progress.h"
 
 inline void refill_now() {
     on_game_thread([] {
@@ -2680,9 +2740,10 @@ inline const Page PAGES[] = {
     {"teleport", "Teleport", "Map marker, objective and saved positions", teleport_page, always, "CHEATS", {}},
     {"lobby", "Lobby", "Players in your match, their FaTrainer and anything odd", lobby_page, always, "CHEATS", {}},
     {"survivor", "Survivor", "Your attacks, defenses and auto cheats as a survivor", survivor_page, always, "BE THE ZOMBIE",
-     {"evade_tackle", "evade_pounce", "evade_pound", "evade_spit", "auto_flare", "one_hit_hunter", "h_dfa", "h_dfa_pull", "h_dfa_height", "h_dropkick", "h_dropkick_angle", "h_dropkick_height", "h_kicks", "h_melee", "h_recharge", "unspikeable", "spike_range", "spike_angle", "nests_loop", "anti_afk", "auto_kill"}},
+     {"evade_tackle", "evade_pounce", "evade_pound", "evade_spit", "auto_flare", "silent_aim", "one_hit_hunter", "h_dfa", "h_dfa_pull", "h_dfa_height", "h_dropkick", "h_dropkick_angle", "h_dropkick_height", "h_kicks", "h_melee", "h_recharge", "unspikeable", "spike_range", "spike_angle", "nests_loop", "anti_afk", "auto_kill"}},
     {"zombie", "Night Hunter", "Your abilities, attack reach and spit keys as the Night Hunter", zombie_page, always, "BE THE ZOMBIE",
-     {"z_energy", "z_uv", "z_cooldowns", "z_spits", "z_pound_hits", "unevadeable", "z_camo", "z_pounce", "z_pound", "z_tackle", "z_claws", "z_spit", "undropkickable", "no_dfa", "unspikeable", "spike_range", "spike_angle", "anti_afk", "auto_kill"}},
+     {"z_energy", "z_uv", "z_cooldowns", "z_spits", "spit_aim", "z_pound_hits", "unevadeable", "z_camo", "z_pounce", "z_pound", "z_tackle", "z_claws", "z_spit", "undropkickable", "no_dfa", "unspikeable", "spike_range", "spike_angle", "anti_afk", "auto_kill"}},
+    {"progress", "Progress", "What is left for 100%, and going back to missions", progress_page, always, "CHEATS", {}},
     {"dlc", "DLC Modes", "Harran Prison and The Bozak Horde", dlc_page, always, "MODES", {"prison_pause", "bozak_pause"}},
     {"visuals", "Visuals", "Player ESP, colors, HUD, field of view and glow", visuals_page, always, "LOOK", {}},
     {"texts", "Texts", "Game language and your own texts", texts_page, always, "LOOK", {}},

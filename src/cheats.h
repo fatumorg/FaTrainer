@@ -107,6 +107,8 @@ inline Cheat CHEATS[] = {
     {"undropkickable", "Undropkickable", "Survivors' dropkicks do not hit you.", {}, {}},
     {"no_dfa", "No death from above", "Survivors cannot kill you from above.", {}, {}},
     {"unevadeable", "Unevadeable tackles", "A survivor who dodges your tackle is tackled again at once.", {}, {}},
+    {"silent_aim", "Silent aim", "Your arrows, bolts and bullets fly to the Night Hunter without moving your view. Walls still stop them.", {}, {}},
+    {"spit_aim", "Spit aimbot", "Your spit flies to the survivor nearest to where you aim. Walls still stop it.", {}, {}},
     {"anti_afk", "Anti-AFK", "Be The Zombie matches you host no longer end with Humans were inactive, however long the humans idle.", {}, {}},
     {"nests_loop", "Auto-Destroy Nests loop", "Keeps destroying the Night Hunter's nests, one every half second, until none is left.", {}, {}},
     {"one_hit_hunter", "One hit kill on the Night Hunter", "The Night Hunter drops to 1 health in your game, so your next hit kills him. Does not work in a real match.",
@@ -664,7 +666,7 @@ inline std::atomic<bool> kill_tracking{false};
 
 inline bool players_wanted() {
     return config::cfg.esp.on || is_on("one_hit_hunter") || human_targeting_set() || is_on("evade_tackle") || is_on("evade_pounce") || is_on("evade_pound") ||
-           is_on("auto_kill") || kill_tracking;
+           is_on("auto_kill") || is_on("silent_aim") || is_on("spit_aim") || kill_tracking;
 }
 
 inline bool human_targeting_widened() { return side != SIDE_HUNTER && human_targeting_set(); }

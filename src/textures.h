@@ -1,0 +1,560 @@
+#pragma once
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wincodec.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+#include "config.h"
+#include "game.h"
+#include "visuals.h"
+
+namespace textures {
+
+using game::rdv;
+using game::wr;
+
+const int MAX_SIDE = 4096;
+
+struct Image {
+    int w = 0, h = 0;
+    std::vector<uint32_t> px;
+    Image() = default;
+    Image(int width, int height, uint32_t fill = 0) : w(width), h(height), px((size_t)width * height, fill) {}
+    bool empty() const { return px.empty(); }
+    bool holds(int x, int y) const { return x >= 0 && y >= 0 && x < w && y < h; }
+    uint32_t& at(int x, int y) { return px[(size_t)y * w + x]; }
+    uint32_t at(int x, int y) const { return px[(size_t)y * w + x]; }
+};
+
+inline uint32_t swap_red_blue(uint32_t c) { return (c & 0xff00ff00) | (c & 0xff) << 16 | (c >> 16 & 0xff); }
+
+inline Image scaled(const Image& from, int w, int h) {
+    if (from.empty() || w <= 0 || h <= 0) return {};
+    if (from.w == w && from.h == h) return from;
+    Image out(w, h);
+    for (int y = 0; y < h; y++) {
+        int y0 = (int)((int64_t)y * from.h / h), y1 = std::max(y0 + 1, (int)((int64_t)(y + 1) * from.h / h));
+        for (int x = 0; x < w; x++) {
+            int x0 = (int)((int64_t)x * from.w / w), x1 = std::max(x0 + 1, (int)((int64_t)(x + 1) * from.w / w));
+            uint64_t sum[4] = {}, count = (uint64_t)(x1 - x0) * (y1 - y0);
+            for (int sy = y0; sy < y1; sy++)
+                for (int sx = x0; sx < x1; sx++) {
+                    uint32_t c = from.at(sx, sy), a = c >> 24;
+                    for (int i = 0; i < 3; i++) sum[i] += (c >> (8 * i) & 0xff) * a;
+                    sum[3] += a;
+                }
+            uint32_t c = (uint32_t)(sum[3] / count) << 24;
+            for (int i = 0; i < 3 && sum[3]; i++) c |= (uint32_t)(sum[i] / sum[3]) << (8 * i);
+            out.at(x, y) = c;
+        }
+    }
+    return out;
+}
+
+inline void stamp(Image& img, int cx, int cy, int size, uint32_t color) {
+    int first = -(size - 1) / 2;
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+            if (img.holds(cx + first + x, cy + first + y)) img.at(cx + first + x, cy + first + y) = color;
+}
+
+inline void stroke(Image& img, int x0, int y0, int x1, int y1, int size, uint32_t color) {
+    int steps = std::max({abs(x1 - x0), abs(y1 - y0), 1});
+    for (int i = 0; i <= steps; i++) stamp(img, x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, size, color);
+}
+
+inline void fill(Image& img, int x, int y, uint32_t color) {
+    if (!img.holds(x, y) || img.at(x, y) == color) return;
+    uint32_t old = img.at(x, y);
+    std::vector<std::pair<int, int>> todo{{x, y}};
+    img.at(x, y) = color;
+    while (!todo.empty()) {
+        auto [px, py] = todo.back();
+        todo.pop_back();
+        const int NEXT[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (auto& n : NEXT)
+            if (img.holds(px + n[0], py + n[1]) && img.at(px + n[0], py + n[1]) == old) img.at(px + n[0], py + n[1]) = color, todo.push_back({px + n[0], py + n[1]});
+    }
+}
+
+template <class T> struct Com {
+    T* p = nullptr;
+    Com() = default;
+    Com(const Com&) = delete;
+    Com& operator=(const Com&) = delete;
+    ~Com() { if (p) p->Release(); }
+    T* operator->() const { return p; }
+    operator T*() const { return p; }
+    T** out() { return &p; }
+};
+
+inline const GUID PIXELS_BGRA = {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}};
+inline const GUID CONTAINER_PNG = {0x1b7cfaf4, 0x713f, 0x473c, {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}};
+
+inline IWICImagingFactory* png_factory() {
+    static IWICImagingFactory* factory = [] {
+        IWICImagingFactory* f = nullptr;
+        using Create = HRESULT(WINAPI*)(UINT, IWICImagingFactory**);
+        HMODULE dll = LoadLibraryA("windowscodecs.dll");
+        auto create = dll ? (Create)GetProcAddress(dll, "WICCreateImagingFactory_Proxy") : nullptr;
+        return create && SUCCEEDED(create(WINCODEC_SDK_VERSION, &f)) ? f : nullptr;
+    }();
+    return factory;
+}
+
+inline std::wstring wide_path(const std::string& path) {
+    int n = MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring out(n > 0 ? n - 1 : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, out.data(), n);
+    return out;
+}
+
+inline Image load_png(const std::string& path) {
+    Com<IWICBitmapDecoder> decoder;
+    Com<IWICBitmapFrameDecode> frame;
+    Com<IWICFormatConverter> pixels;
+    UINT w = 0, h = 0;
+    auto* f = png_factory();
+    if (!f || FAILED(f->CreateDecoderFromFilename(wide_path(path).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.out())) ||
+        FAILED(decoder->GetFrame(0, frame.out())) || FAILED(frame->GetSize(&w, &h)) || !w || !h || w > (UINT)MAX_SIDE || h > (UINT)MAX_SIDE ||
+        FAILED(f->CreateFormatConverter(pixels.out())) ||
+        FAILED(pixels->Initialize(frame, PIXELS_BGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return {};
+    Image img((int)w, (int)h);
+    if (FAILED(pixels->CopyPixels(nullptr, w * 4, w * h * 4, (BYTE*)img.px.data()))) return {};
+    for (auto& c : img.px) c = swap_red_blue(c);
+    return img;
+}
+
+inline bool save_png(const std::string& path, const Image& img) {
+    auto* f = png_factory();
+    if (!f || img.empty()) return false;
+    std::string tmp = path + ".tmp";
+    {
+        Com<IWICStream> file;
+        Com<IWICBitmapEncoder> encoder;
+        Com<IWICBitmapFrameEncode> frame;
+        GUID format = PIXELS_BGRA;
+        std::vector<uint32_t> bgra = img.px;
+        for (auto& c : bgra) c = swap_red_blue(c);
+        if (FAILED(f->CreateStream(file.out())) || FAILED(file->InitializeFromFilename(wide_path(tmp).c_str(), GENERIC_WRITE)) ||
+            FAILED(f->CreateEncoder(CONTAINER_PNG, nullptr, encoder.out())) || FAILED(encoder->Initialize(file, WICBitmapEncoderNoCache)) ||
+            FAILED(encoder->CreateNewFrame(frame.out(), nullptr)) || FAILED(frame->Initialize(nullptr)) || FAILED(frame->SetSize(img.w, img.h)) ||
+            FAILED(frame->SetPixelFormat(&format)) || memcmp(&format, &PIXELS_BGRA, sizeof format) ||
+            FAILED(frame->WritePixels(img.h, img.w * 4, img.w * img.h * 4, (BYTE*)bgra.data())) || FAILED(frame->Commit()) || FAILED(encoder->Commit()))
+            return DeleteFileA(tmp.c_str()), false;
+    }
+    if (MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    return DeleteFileA(tmp.c_str()), false;
+}
+
+inline std::string file_key(std::string name) {
+    size_t dot = name.rfind('.');
+    if (dot != std::string::npos && dot > 0) name.resize(dot);
+    for (char& c : name) c = strchr("\\/:*?\"<>|", c) || (unsigned char)c < 32 ? '_' : (char)tolower((unsigned char)c);
+    return name;
+}
+
+inline std::string folder() {
+    std::string ini = config::default_path();
+    return ini.substr(0, ini.find_last_of("\\/") + 1) + "fatrainer_textures";
+}
+
+inline std::string png_path(const std::string& name) { return folder() + "\\" + file_key(name) + ".png"; }
+
+struct Custom { Image image; int version; };
+inline std::map<std::string, Custom> customs;
+inline int last_version = 0;
+inline bool customs_loaded = false;
+
+inline void load_customs() {
+    customs.clear();
+    customs_loaded = true;
+    WIN32_FIND_DATAA found;
+    HANDLE list = FindFirstFileA((folder() + "\\*.png").c_str(), &found);
+    if (list == INVALID_HANDLE_VALUE) return;
+    do {
+        Image img = load_png(folder() + "\\" + found.cFileName);
+        if (!img.empty()) customs[file_key(found.cFileName)] = {std::move(img), ++last_version};
+    } while (FindNextFileA(list, &found));
+    FindClose(list);
+}
+
+inline bool keep_custom(const std::string& name, const Image& img) {
+    CreateDirectoryA(folder().c_str(), nullptr);
+    if (!save_png(png_path(name), img)) return false;
+    customs[file_key(name)] = {img, ++last_version};
+    return true;
+}
+
+inline bool forget_custom(const std::string& name) {
+    if (!DeleteFileA(png_path(name).c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+    customs.erase(file_key(name));
+    return true;
+}
+
+inline const Custom* custom_for(const std::string& key) {
+    const std::string SMALL_EMBLEM = "legend_emblem_small_", BIG_EMBLEM = "legend_emblem_";
+    auto it = customs.find(key);
+    if (it == customs.end() && !key.compare(0, SMALL_EMBLEM.size(), SMALL_EMBLEM)) it = customs.find(BIG_EMBLEM + key.substr(SMALL_EMBLEM.size()));
+    return it == customs.end() ? nullptr : &it->second;
+}
+
+const int UI_MANAGER = 0x28, UI_TREE = 0x3b8, NODE_LEFT = 0, NODE_RIGHT = 0x10, NODE_NAME = -0x18, NODE_VALUE = -8;
+const int PIECE_TEXTURE = 0x18, PIECE_SHEET_W = 0x30, PIECE_LEFT = 0x38;
+const int TEXTURE_RENDER = 0x8, TEXTURE_NAME = 0x60, LIST_ITEMS = 0x8, LIST_COUNT = 0x10;
+const int RENDER_ACTIVE = 0x0, RENDER_ACTIVE_COLOR = 0x8, RENDER_OWN = 0x18, RENDER_OWN_COLOR = 0x20;
+const int MAX_NODES = 40000, MAX_TEXTURES = 100000, MAX_NAME = 128;
+const char* const TEXTURE_LIST_CODE = "44 8D 47 05 48 8D 0D ? ? ? ? 48 0F 45 D0 48 8D 05 ? ? ? ? 45 33 C9";
+inline uintptr_t vt_piece = 0, vt_texture = 0, texture_list = 0;
+
+inline bool locate(uintptr_t engine) {
+    if (!engine) return false;
+    vt_piece = game::find_vtable(engine, "CUITexture");
+    vt_texture = game::find_vtable(engine, "CTexture");
+    if (auto hits = game::find_code(engine, TEXTURE_LIST_CODE, 2); hits.size() == 1) texture_list = game::rip_target(hits[0], 7, 11);
+    return vt_piece && vt_texture && texture_list;
+}
+
+inline std::string name_at(uintptr_t text) {
+    char name[MAX_NAME] = {};
+    for (int n = 0; n < MAX_NAME - 1; n++)
+        if (!game::rd(text + n, name + n, 1)) return "";
+        else if (!name[n]) return name;
+    return "";
+}
+
+struct Rect { float sheet_w, sheet_h, x0, x1, y0, y1; };
+struct Place {
+    uintptr_t texture = 0;
+    int sheet_w = 0, sheet_h = 0, x = 0, y = 0, w = 0, h = 0;
+    bool whole = false;
+};
+struct Found { std::string name; uintptr_t at; bool hud; };
+
+inline bool texture_alive(uintptr_t t) { return t && t != ~(uintptr_t)0 && vt_texture && rdv<uintptr_t>(t) == vt_texture; }
+
+inline bool place_of(const Found& f, Place& out) {
+    if (!f.hud) {
+        out = {};
+        out.texture = f.at, out.whole = true;
+        return texture_alive(f.at);
+    }
+    Rect r{};
+    if (rdv<uintptr_t>(f.at) != vt_piece || !game::rd(f.at + PIECE_SHEET_W, &r, sizeof r)) return false;
+    float x0 = std::min(r.x0, r.x1), y0 = std::min(r.y0, r.y1), x1 = std::max(r.x0, r.x1), y1 = std::max(r.y0, r.y1);
+    if (!(x0 >= 0 && y0 >= 0 && x1 > x0 && y1 > y0 && x1 <= r.sheet_w && y1 <= r.sheet_h && r.sheet_w <= 16384 && r.sheet_h <= 16384)) return false;
+    out = {rdv<uintptr_t>(f.at + PIECE_TEXTURE), (int)r.sheet_w, (int)r.sheet_h, (int)x0, (int)y0, (int)(x1 - x0), (int)(y1 - y0), false};
+    out.whole = !out.x && !out.y && out.w == out.sheet_w && out.h == out.sheet_h;
+    return texture_alive(out.texture);
+}
+
+inline uintptr_t hud_tree() {
+    uintptr_t root = visuals::hud_root, engine = root ? rdv<uintptr_t>(root + visuals::UI_ENGINE_OBJECT) : 0, manager = engine ? rdv<uintptr_t>(engine + UI_MANAGER) : 0;
+    return manager ? rdv<uintptr_t>(manager + UI_TREE) : 0;
+}
+
+template <class F> void each_hud_picture(uintptr_t tree, F f) {
+    std::vector<uintptr_t> todo{tree};
+    for (int seen = 0; !todo.empty() && seen < MAX_NODES; seen++) {
+        uintptr_t node = todo.back();
+        todo.pop_back();
+        if (!node) continue;
+        uintptr_t piece = rdv<uintptr_t>(node + NODE_VALUE);
+        if (piece && rdv<uintptr_t>(piece) == vt_piece) f(rdv<uintptr_t>(node + NODE_NAME), piece);
+        todo.push_back(rdv<uintptr_t>(node + NODE_RIGHT));
+        todo.push_back(rdv<uintptr_t>(node + NODE_LEFT));
+    }
+}
+
+template <class F> void each_texture(F f) {
+    uintptr_t items = texture_list ? rdv<uintptr_t>(texture_list + LIST_ITEMS) : 0;
+    uint32_t count = items ? rdv<uint32_t>(texture_list + LIST_COUNT) : 0;
+    for (uint32_t i = 0; i < count && i < (uint32_t)MAX_TEXTURES; i++) {
+        uintptr_t t = rdv<uintptr_t>(items + (uintptr_t)i * 8);
+        if (texture_alive(t)) f(rdv<uintptr_t>(t + TEXTURE_NAME), t);
+    }
+}
+
+inline std::vector<Found> list_pictures(bool hud) {
+    std::vector<Found> out;
+    auto add = [&](uintptr_t name, uintptr_t at) {
+        std::string s = name_at(name);
+        if (!s.empty()) out.push_back({s, at, hud});
+    };
+    if (hud) each_hud_picture(hud_tree(), add);
+    else each_texture(add);
+    std::sort(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.name < b.name; });
+    out.erase(std::unique(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.name == b.name; }), out.end());
+    return out;
+}
+
+inline ID3D11Device* dev = nullptr;
+inline ID3D11DeviceContext* ctx = nullptr;
+
+inline void use_device(ID3D11Device* device, ID3D11DeviceContext* context) { dev = device, ctx = context; }
+
+inline std::vector<std::pair<DWORD, IUnknown*>> retired;
+const DWORD RETIRE_MS = 2000;
+
+inline void retire(IUnknown* p) {
+    if (p) retired.push_back({GetTickCount(), p});
+}
+
+inline void release_retired() {
+    while (!retired.empty() && GetTickCount() - retired.front().first > RETIRE_MS) retired.front().second->Release(), retired.erase(retired.begin());
+}
+
+struct Shaders { ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; };
+
+inline const Shaders& copy_shaders() {
+    static const char CODE[] = "Texture2D t : register(t0); SamplerState s : register(s0);"
+                               "struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; };"
+                               "V vs(uint i : SV_VertexID) { V o; o.uv = float2(i == 1 ? 2 : 0, i == 2 ? 2 : 0); o.p = float4(o.uv.x * 2 - 1, 1 - o.uv.y * 2, 0, 1); return o; }"
+                               "float4 ps(V i) : SV_Target { return t.SampleLevel(s, i.uv, 0); }";
+    static const Shaders shaders = [] {
+        Shaders made;
+        Com<ID3DBlob> vs, ps;
+        if (dev && SUCCEEDED(D3DCompile(CODE, sizeof CODE - 1, nullptr, nullptr, nullptr, "vs", "vs_4_0", 0, 0, vs.out(), nullptr)) &&
+            SUCCEEDED(D3DCompile(CODE, sizeof CODE - 1, nullptr, nullptr, nullptr, "ps", "ps_4_0", 0, 0, ps.out(), nullptr))) {
+            dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &made.vs);
+            dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &made.ps);
+        }
+        return made;
+    }();
+    return shaders;
+}
+
+inline bool color_format(ID3D11ShaderResourceView* view) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC d;
+    view->GetDesc(&d);
+    return d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_BC1_UNORM_SRGB ||
+           d.Format == DXGI_FORMAT_BC2_UNORM_SRGB || d.Format == DXGI_FORMAT_BC3_UNORM_SRGB || d.Format == DXGI_FORMAT_BC7_UNORM_SRGB;
+}
+
+inline bool draw_copy(ID3D11ShaderResourceView* from, ID3D11Texture2D* to, int x, int y, int sheet_w, int sheet_h) {
+    auto& sh = copy_shaders();
+    D3D11_RENDER_TARGET_VIEW_DESC rd{};
+    rd.Format = color_format(from) ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+    rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    Com<ID3D11RenderTargetView> target;
+    Com<ID3D11DeviceContext> record;
+    Com<ID3D11CommandList> commands;
+    if (!sh.vs || !sh.ps || FAILED(dev->CreateRenderTargetView(to, &rd, target.out())) || FAILED(dev->CreateDeferredContext(0, record.out()))) return false;
+    D3D11_VIEWPORT port{(float)-x, (float)-y, (float)sheet_w, (float)sheet_h, 0, 1};
+    record->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    record->VSSetShader(sh.vs, nullptr, 0);
+    record->PSSetShader(sh.ps, nullptr, 0);
+    record->PSSetShaderResources(0, 1, &from);
+    record->OMSetRenderTargets(1, &target.p, nullptr);
+    record->RSSetViewports(1, &port);
+    record->Draw(3, 0);
+    if (FAILED(record->FinishCommandList(FALSE, commands.out()))) return false;
+    ctx->ExecuteCommandList(commands, TRUE);
+    return true;
+}
+
+inline ID3D11Texture2D* make_texture(int w, int h, bool mips, bool readable) {
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = w, d.Height = h, d.ArraySize = 1, d.SampleDesc.Count = 1, d.MipLevels = mips ? 0 : 1;
+    d.Format = readable ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    d.Usage = readable ? D3D11_USAGE_STAGING : D3D11_USAGE_DEFAULT;
+    d.BindFlags = readable ? 0 : D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    d.CPUAccessFlags = readable ? D3D11_CPU_ACCESS_READ : 0;
+    d.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
+    ID3D11Texture2D* t = nullptr;
+    return SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &t)) ? t : nullptr;
+}
+
+inline ID3D11ShaderResourceView* view_of(ID3D11Texture2D* t, bool color) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+    d.Format = color ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    d.Texture2D.MipLevels = (UINT)-1;
+    ID3D11ShaderResourceView* v = nullptr;
+    return SUCCEEDED(dev->CreateShaderResourceView(t, &d, &v)) ? v : nullptr;
+}
+
+inline void upload(ID3D11Texture2D* t, const Image& img, int x, int y) {
+    D3D11_BOX box{(UINT)x, (UINT)y, 0, (UINT)(x + img.w), (UINT)(y + img.h), 1};
+    ctx->UpdateSubresource(t, 0, &box, img.px.data(), img.w * 4, 0);
+}
+
+inline ID3D11ShaderResourceView* own_view(uintptr_t texture, uintptr_t* render = nullptr) {
+    uintptr_t r = texture_alive(texture) ? rdv<uintptr_t>(texture + TEXTURE_RENDER) : 0, view = r ? rdv<uintptr_t>(r + RENDER_OWN) : 0;
+    if (render) *render = r;
+    return view && visuals::in_image_memory(rdv<uintptr_t>(view)) ? (ID3D11ShaderResourceView*)view : nullptr;
+}
+
+struct SourceSize { int w = 0, h = 0, mips = 0; };
+
+inline SourceSize source_size(ID3D11ShaderResourceView* view) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC vd;
+    view->GetDesc(&vd);
+    Com<ID3D11Resource> resource;
+    Com<ID3D11Texture2D> t;
+    if (vd.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) return {};
+    view->GetResource(resource.out());
+    if (!resource.p || FAILED(resource->QueryInterface(__uuidof(ID3D11Texture2D), (void**)t.out()))) return {};
+    D3D11_TEXTURE2D_DESC d;
+    t->GetDesc(&d);
+    return {(int)d.Width, (int)d.Height, (int)d.MipLevels};
+}
+
+inline Image read_picture(const Found& f) {
+    Place p;
+    auto* view = dev && place_of(f, p) ? own_view(p.texture) : nullptr;
+    SourceSize source = view ? source_size(view) : SourceSize();
+    if (!source.w) return {};
+    if (!f.hud) p.w = p.sheet_w = source.w, p.h = p.sheet_h = source.h;
+    if (p.w > MAX_SIDE || p.h > MAX_SIDE) return {};
+    Com<ID3D11Texture2D> drawn, copy;
+    drawn.p = make_texture(p.w, p.h, false, false), copy.p = make_texture(p.w, p.h, false, true);
+    if (!drawn.p || !copy.p || !draw_copy(view, drawn, p.x, p.y, p.sheet_w, p.sheet_h)) return {};
+    ctx->CopyResource(copy, drawn);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx->Map(copy, 0, D3D11_MAP_READ, 0, &m))) return {};
+    Image img(p.w, p.h);
+    for (int y = 0; y < p.h; y++) memcpy(&img.at(0, y), (const uint8_t*)m.pData + (size_t)y * m.RowPitch, (size_t)p.w * 4);
+    ctx->Unmap(copy, 0);
+    return img;
+}
+
+struct Patch { Place place; const Custom* custom; };
+struct Sheet {
+    uintptr_t render = 0;
+    ID3D11ShaderResourceView* views[2] = {};
+    std::vector<int> versions;
+};
+inline std::map<uintptr_t, Sheet> sheets;
+
+inline void put_back(uintptr_t texture, Sheet& s) {
+    if (texture_alive(texture) && rdv<uintptr_t>(texture + TEXTURE_RENDER) == s.render) {
+        uintptr_t own = rdv<uintptr_t>(s.render + RENDER_OWN), color = rdv<uintptr_t>(s.render + RENDER_OWN_COLOR);
+        if (rdv<uintptr_t>(s.render + RENDER_ACTIVE) == (uintptr_t)s.views[0]) wr(s.render + RENDER_ACTIVE, own);
+        if (rdv<uintptr_t>(s.render + RENDER_ACTIVE_COLOR) == (uintptr_t)s.views[1]) wr(s.render + RENDER_ACTIVE_COLOR, color ? color : own);
+    }
+    for (auto*& v : s.views) retire(v), v = nullptr;
+}
+
+inline void put_all_back() {
+    for (auto& [texture, s] : sheets) put_back(texture, s);
+    sheets.clear();
+}
+
+inline bool build_sheet(uintptr_t texture, const std::vector<Patch>& patches, Sheet& s) {
+    auto* own = own_view(texture, &s.render);
+    SourceSize source = own ? source_size(own) : SourceSize();
+    if (!source.w) return false;
+    uintptr_t color_at = rdv<uintptr_t>(s.render + RENDER_OWN_COLOR);
+    bool color[2] = {color_format(own), color_at ? color_format((ID3D11ShaderResourceView*)color_at) : color_format(own)};
+    bool whole = patches.size() == 1 && patches[0].place.whole;
+    const Image& first = patches[0].custom->image;
+    Com<ID3D11Texture2D> sheet;
+    sheet.p = make_texture(whole ? first.w : source.w, whole ? first.h : source.h, source.mips > 1, false);
+    if (!sheet.p) return false;
+    if (whole) upload(sheet, first, 0, 0);
+    else if (!draw_copy(own, sheet, 0, 0, source.w, source.h)) return false;
+    for (auto& p : patches) {
+        if (whole) break;
+        float fx = (float)source.w / p.place.sheet_w, fy = (float)source.h / p.place.sheet_h;
+        int x = (int)(p.place.x * fx), y = (int)(p.place.y * fy), w = (int)(p.place.w * fx), h = (int)(p.place.h * fy);
+        if (w > 0 && h > 0 && x + w <= source.w && y + h <= source.h) upload(sheet, scaled(p.custom->image, w, h), x, y);
+    }
+    for (int i = 0; i < 2; i++) s.views[i] = view_of(sheet, color[i]);
+    if (source.mips > 1 && s.views[1]) ctx->GenerateMips(s.views[1]);
+    return s.views[0] && s.views[1];
+}
+
+inline DWORD watched_at = 0;
+
+inline void watch() { watched_at = std::max<DWORD>(GetTickCount(), 1); }
+
+inline bool wanted() {
+    const DWORD WATCH_MS = 1000;
+    return config::cfg.custom_textures || (watched_at && GetTickCount() - watched_at < WATCH_MS);
+}
+
+inline void keep() {
+    const DWORD KEEP_MS = 250, INDEX_MS = 2000;
+    static DWORD kept_at = 0, indexed_at = 0;
+    static int indexed_version = -1;
+    static std::vector<Found> index;
+    release_retired();
+    visuals::hud_wanted = wanted();
+    if (!dev || !vt_texture) return;
+    if (!config::cfg.custom_textures) {
+        if (!sheets.empty()) put_all_back();
+        index.clear(), indexed_version = -1;
+        return;
+    }
+    if (!customs_loaded) load_customs();
+    DWORD now = GetTickCount();
+    bool changed = indexed_version != last_version;
+    if (!changed && now - kept_at < KEEP_MS) return;
+    kept_at = now;
+    if (changed || now - indexed_at > INDEX_MS) {
+        indexed_at = now, indexed_version = last_version;
+        index.clear();
+        std::map<std::string, bool> named;
+        if (!customs.empty())
+            for (bool hud : {true, false})
+                for (auto& f : list_pictures(hud)) {
+                    f.name = file_key(f.name);
+                    if (custom_for(f.name) && named.insert({f.name, true}).second) index.push_back(f);
+                }
+    }
+    std::map<uintptr_t, std::vector<Patch>> patches;
+    for (auto& f : index) {
+        Place p;
+        const Custom* c = custom_for(f.name);
+        if (c && place_of(f, p)) patches[p.texture].push_back({p, c});
+    }
+    for (auto it = sheets.begin(); it != sheets.end();) {
+        if (patches.count(it->first)) ++it;
+        else put_back(it->first, it->second), it = sheets.erase(it);
+    }
+    for (auto& [texture, list] : patches) {
+        std::vector<int> versions;
+        for (auto& p : list) versions.push_back(p.custom->version);
+        auto it = sheets.find(texture);
+        uintptr_t render = rdv<uintptr_t>(texture + TEXTURE_RENDER);
+        if (it != sheets.end() && it->second.render == render && it->second.versions == versions && rdv<uintptr_t>(render + RENDER_ACTIVE) == (uintptr_t)it->second.views[0]) continue;
+        if (it != sheets.end()) put_back(texture, it->second), sheets.erase(it);
+        Sheet s;
+        if (!build_sheet(texture, list, s)) {
+            for (auto* v : s.views) retire(v);
+            continue;
+        }
+        s.versions = versions;
+        wr(s.render + RENDER_ACTIVE, (uintptr_t)s.views[0]);
+        wr(s.render + RENDER_ACTIVE_COLOR, (uintptr_t)s.views[1]);
+        sheets[texture] = s;
+    }
+}
+
+struct Shown {
+    ID3D11ShaderResourceView* view = nullptr;
+    int w = 0, h = 0;
+};
+
+inline void show(Shown& s, const Image& img) {
+    const int CRISP = 512;
+    retire(s.view);
+    s = {};
+    if (img.empty() || !dev) return;
+    int times = std::max(1, CRISP / std::max(img.w, img.h));
+    Image big = scaled(img, img.w * times, img.h * times);
+    Com<ID3D11Texture2D> t;
+    t.p = make_texture(big.w, big.h, false, false);
+    if (!t.p) return;
+    upload(t, big, 0, 0);
+    s = {view_of(t, false), img.w, img.h};
+}
+
+}
