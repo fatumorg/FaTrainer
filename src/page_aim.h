@@ -91,7 +91,15 @@ inline void aim_page() {
         ImGui::BeginDisabled(!a.silent);
         aim_switch("Follow the target", spit ? "Your spit turns in the air and keeps following the target, also outside the aim FOV." : "What you throw turns in the air and keeps following the target, also outside the aim FOV.", a.homing);
         ImGui::EndDisabled();
-        if (!a.silent) note("Follow the target works with Silent aim only.");
+        if (spit) {
+            float share = a.beside * 100;
+            ImGui::BeginDisabled(!a.silent);
+            aim_slider("Land next to the target", share, 0, 100, share <= 0 ? "Never" : "%.0f%% of spits");
+            ImGui::EndDisabled();
+            a.beside = share / 100;
+            note("These spits land on the ground 1 to 1.6 m beside the target, on the side it runs to. The others hit the target.");
+        }
+        if (!a.silent) note(spit ? "Follow the target and Land next to the target work with Silent aim only." : "Follow the target works with Silent aim only.");
     }
     end_card();
     begin_card("aimtargets", "TARGETS");

@@ -2607,7 +2607,7 @@ const double REACTION_MIN = 0.20, REACTION_SPREAD = 0.15, LEAST_MOVE_TIME = 0.08
 const DWORD HOLD_MIN_MS = 220, HOLD_SPREAD_MS = 160;
 const BYTE KEY_FORWARD = DIK_W, KEY_BACK = DIK_S, KEY_LEFT = DIK_A, KEY_RIGHT = DIK_D;
 
-struct Flying { std::deque<std::pair<double, Vec3>> samples; bool handled = false; };
+struct Flying { std::deque<std::pair<double, Vec3>> samples; bool handled = false; float luck = -1; };
 struct Approach { float miss = INFINITY, when = 0; Vec3 away{}; };
 struct PendingDodge { BYTE key = 0; double at = 0; DWORD hold = 0; };
 inline std::map<uintptr_t, Flying> flying;
@@ -2811,6 +2811,13 @@ inline void run_pending_dodge(double now) {
 
 inline double reaction_time(bool instant) { return instant ? 0 : REACTION_MIN + std::uniform_real_distribution<double>(0, REACTION_SPREAD)(dodge_rng); }
 
+const float EVADE_SEEN = 0.85f, EVADE_UNSEEN = 0.12f;
+inline float roll() {
+    thread_local std::mt19937 rng{std::random_device{}()};
+    return std::uniform_real_distribution<float>(0, 1)(rng);
+}
+inline bool evades(float luck, bool seen) { return luck < (seen ? EVADE_SEEN : EVADE_UNSEEN); }
+
 const float SPIT_LOCK_LIFT = 300;
 
 inline void dodge_spits(bool lock, bool instant) {
@@ -2857,7 +2864,8 @@ inline void dodge_spits(bool lock, bool instant) {
             logf_hook("dodge: spit %.1f m away would pass %.2f m from you in %.2f s, lifted off its path", distance(eye, p), hit.miss, hit.when);
             continue;
         }
-        if (!instant && !in_sight(m, eye, p)) continue;
+        if (f.luck < 0) f.luck = roll();
+        if (!instant && !evades(f.luck, in_sight(m, eye, p))) continue;
         f.handled = true;
         double reaction = reaction_time(instant);
         const char* skipped = hit.when < reaction + LEAST_MOVE_TIME ? "too close to react"

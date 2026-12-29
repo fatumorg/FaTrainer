@@ -107,7 +107,7 @@ inline void evade_card() {
     ImGui::SameLine(0, S(16));
     int instant = config::cfg.pvp.instant ? 1 : 0;
     if (segmented("reaction", REACTION_TIMES, 2, instant, std::min(S(240), ImGui::GetContentRegionAvail().x))) config::cfg.pvp.instant = instant, save_config();
-    note("Human reacts after 0.20 to 0.35 seconds, only to attacks you can see, and breaks a tackle off only while you face the hunter in the first 0.25 seconds.");
+    note("Human reacts after 0.20 to 0.35 seconds. It tries to evade about 85% of the attacks you can see and about 12% of those from behind or out of sight. A tackle breaks off only in the first 0.25 seconds.");
     end_card();
 }
 

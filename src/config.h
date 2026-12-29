@@ -102,12 +102,12 @@ const float AIM_FOV_MAX = 180, AIM_SMOOTH_MAX = 20, AIM_RANGE_MIN = 5, AIM_RANGE
 struct Aim {
     int key = 0;
     bool toggle = false, silent = true, show_fov = false, auto_shoot = false, visible = true, lead = true, keep = true, homing = true;
-    float fov = 20, smooth = 4, range = 100, delay = 0.15f;
+    float fov = 20, smooth = 4, range = 100, delay = 0.15f, beside = 0;
     int parts = 1 << AIM_HEAD | 1 << AIM_CHEST, enemies = ((1 << AIM_ENEMIES) - 1) & ~(1 << AIM_SURVIVORS), first = AIM_CROSSHAIR, spit = 3;
 };
 
 struct AimSpit : Aim {
-    AimSpit() { parts = 1 << AIM_CHEST, enemies = 1 << AIM_SURVIVORS, delay = 1; }
+    AimSpit() { parts = 1 << AIM_CHEST, enemies = 1 << AIM_SURVIVORS, delay = 1, beside = 0.4f; }
 };
 
 struct AimThrow : Aim {
@@ -139,6 +139,7 @@ struct Config {
     int menu_key = VK_INSERT;
     bool remember_cheats = true;
     bool allow_older = false;
+    bool obs_spoof = false;
     bool beta = false;
     bool all_resolutions = false;
     bool cheat_engine = false;
@@ -166,7 +167,7 @@ struct Config {
     std::map<std::string, float> rainbow;
     Crosshair crosshair;
     RopeReticle rope;
-    bool health_100 = false, custom_textures = false;
+    bool health_100 = false, custom_textures = false, hud_keep = false, hide_level_number = false;
     std::map<std::string, std::string> texts;
     std::map<std::string, std::map<std::string, float>> weapon_edits;
     std::string game_language, voice_language, subtitle_language;
@@ -432,6 +433,8 @@ inline bool read_visual_line(const std::string& k, const std::string& v) {
     }
     else if (k == "health_100") cfg.health_100 = v == "1";
     else if (k == "custom_textures") cfg.custom_textures = v == "1";
+    else if (k == "hud_keep") cfg.hud_keep = v == "1";
+    else if (k == "hide_level_number") cfg.hide_level_number = v == "1";
     else if (k == "hud" || k == "survivor_glow" || k == "btz_color" || k == "rainbow") {
         size_t c = v.find(',');
         if (c == std::string::npos || !c) return true;
@@ -471,7 +474,7 @@ inline std::string visual_lines() {
             x->color[1], x->color[2]);
     const auto& rope = cfg.rope;
     add("rope_reticle_states=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", rope.ready[0], rope.ready[1], rope.ready[2], rope.blocked[0], rope.blocked[1], rope.blocked[2]);
-    add("health_100=%d\ncustom_textures=%d\n", (int)cfg.health_100, (int)cfg.custom_textures);
+    add("health_100=%d\ncustom_textures=%d\nhud_keep=%d\nhide_level_number=%d\n", (int)cfg.health_100, (int)cfg.custom_textures, (int)cfg.hud_keep, (int)cfg.hide_level_number);
     if (cfg.fov != 1.0f) add("fov=%.2f\n", cfg.fov);
     add("all_resolutions=%d\n", (int)cfg.all_resolutions);
     return out;
@@ -481,6 +484,7 @@ inline void reset_visuals() {
     Config fresh;
     cfg.esp = fresh.esp, cfg.uv = fresh.uv, cfg.hunter_glow = fresh.hunter_glow, cfg.hud_tint = fresh.hud_tint, cfg.crosshair = fresh.crosshair;
     cfg.rope = fresh.rope, cfg.health_100 = fresh.health_100, cfg.custom_textures = fresh.custom_textures;
+    cfg.hud_keep = fresh.hud_keep, cfg.hide_level_number = fresh.hide_level_number;
     cfg.fov = fresh.fov, cfg.all_resolutions = fresh.all_resolutions;
     cfg.hud_parts.clear(), cfg.survivor_glow.clear(), cfg.btz_colors.clear();
     for (auto it = cfg.rainbow.begin(); it != cfg.rainbow.end();) it = it->first == "accent" ? std::next(it) : cfg.rainbow.erase(it);
@@ -712,21 +716,23 @@ inline void load(const std::string& path) {
             if (sscanf(v.c_str(), "%f", &a) == 1 && std::isfinite(a)) cfg.aim[AIM_FIREARM].fov = cfg.aim[AIM_SPIT].fov = std::clamp(a, 1.0f, AIM_FOV_MAX);
         }
         else if (k == "aim") {
-            int i, on[7], homing = 1;
-            Aim a;
-            if (sscanf(v.c_str(), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%f,%f,%f,%f,%d,%d,%d,%d,%d", &i, &a.key, &on[0], &on[1], &on[2], &on[3], &on[4], &on[5], &on[6], &a.fov, &a.smooth, &a.range,
-                       &a.delay, &a.parts, &a.enemies, &a.first, &a.spit, &homing) >= 17 &&
-                i >= 0 && i < AIM_WEAPONS && std::isfinite(a.fov + a.smooth + a.range + a.delay)) {
+            int i = atoi(v.c_str()), on[7], homing = 1;
+            Aim a = i == AIM_SPIT ? Aim(AimSpit()) : Aim();
+            if (sscanf(v.c_str(), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%f,%f,%f,%f,%d,%d,%d,%d,%d,%f", &i, &a.key, &on[0], &on[1], &on[2], &on[3], &on[4], &on[5], &on[6], &a.fov, &a.smooth, &a.range,
+                       &a.delay, &a.parts, &a.enemies, &a.first, &a.spit, &homing, &a.beside) >= 17 &&
+                i >= 0 && i < AIM_WEAPONS && std::isfinite(a.fov + a.smooth + a.range + a.delay + a.beside)) {
                 a.toggle = on[0], a.silent = on[1], a.show_fov = on[2], a.auto_shoot = on[3], a.visible = on[4], a.lead = on[5], a.keep = on[6], a.homing = homing;
                 a.key = a.key > 0 && a.key < 255 ? a.key : 0, a.first = std::clamp(a.first, 0, AIM_FIRSTS - 1), a.spit = std::clamp(a.spit, 0, SPIT_KEYS - 1);
                 a.fov = std::clamp(a.fov, 1.0f, AIM_FOV_MAX), a.smooth = std::clamp(a.smooth, 0.0f, AIM_SMOOTH_MAX);
                 a.range = std::clamp(a.range, AIM_RANGE_MIN, AIM_RANGE_MAX), a.delay = std::clamp(a.delay, AIM_DELAY_MIN, AIM_DELAY_MAX);
+                a.beside = std::clamp(a.beside, 0.0f, 1.0f);
                 a.parts &= (1 << AIM_PARTS) - 1, a.enemies &= (1 << AIM_ENEMIES) - 1;
                 cfg.aim[i] = a;
             }
         }
         else if (k == "remember_cheats") cfg.remember_cheats = v == "1";
         else if (k == "allow_older") cfg.allow_older = v == "1";
+        else if (k == "obs_spoof") cfg.obs_spoof = v == "1";
         else if (k == "beta") cfg.beta = v == "1";
         else if (k == "cheat_engine") cfg.cheat_engine = v == "1";
         else if (k == "text_language") {
@@ -786,6 +792,7 @@ inline bool save(const std::string& path) {
     fprintf(f, "background=%.3f,%.3f,%.3f\n", cfg.background[0], cfg.background[1], cfg.background[2]);
     fprintf(f, "dim=%.2f\nscale=%.2f\nmenu_key=%d\nremember_cheats=%d\nallow_older=%d\nbeta=%d\n", cfg.dim, cfg.scale, cfg.menu_key,
             (int)cfg.remember_cheats, (int)cfg.allow_older, (int)cfg.beta);
+    fprintf(f, "obs_spoof=%d\n", (int)cfg.obs_spoof);
     fprintf(f, "cheat_engine=%d\n", (int)cfg.cheat_engine);
     const auto& pv = cfg.pvp;
     fprintf(f, "pvp=%d,%d,%d,%d,%d,%.2f,%d,%.2f\n", pv.evade[0], pv.evade[1], pv.evade[2], pv.evade[3], (int)pv.instant, pv.kill_delay, pv.kill_target,
@@ -793,8 +800,8 @@ inline bool save(const std::string& path) {
     fprintf(f, "throw_key=%d\nweapon_switch=%d,%d,%.2f\n", cfg.throw_key, cfg.switch_key, cfg.switch_mode, cfg.crossbow_delay);
     for (int i = 0; i < AIM_WEAPONS; i++) {
         const auto& a = cfg.aim[i];
-        fprintf(f, "aim=%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.0f,%.2f,%d,%d,%d,%d,%d\n", i, a.key, (int)a.toggle, (int)a.silent, (int)a.show_fov, (int)a.auto_shoot, (int)a.visible,
-                (int)a.lead, (int)a.keep, a.fov, a.smooth, a.range, a.delay, a.parts, a.enemies, a.first, a.spit, (int)a.homing);
+        fprintf(f, "aim=%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.0f,%.2f,%d,%d,%d,%d,%d,%.2f\n", i, a.key, (int)a.toggle, (int)a.silent, (int)a.show_fov, (int)a.auto_shoot, (int)a.visible,
+                (int)a.lead, (int)a.keep, a.fov, a.smooth, a.range, a.delay, a.parts, a.enemies, a.first, a.spit, (int)a.homing, a.beside);
     }
     if (cfg.window[0] > 0 && cfg.window[1] > 0) fprintf(f, "window=%.0f,%.0f\n", cfg.window[0], cfg.window[1]);
     fprintf(f, "window_at=%.3f,%.3f\n", cfg.window_at[0], cfg.window_at[1]);

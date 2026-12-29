@@ -379,6 +379,7 @@ inline const HudPart HUD_PARTS[] = {
     {"hit_direction", "Hit direction", "BE THE ZOMBIE", {"HudPvPDamageIndicator"}},
 };
 const int HUD_PART_COUNT = (int)(sizeof HUD_PARTS / sizeof HUD_PARTS[0]);
+const int LEVEL_NUMBER = HUD_PART_COUNT;
 const int HUD_MAX_DEPTH = 32, HUD_MAX_ELEMENTS = 20000;
 
 struct HudNode {
@@ -391,8 +392,8 @@ struct HudNode {
 struct HudRoot {
     uintptr_t element, vtable;
     int part;
-    uintptr_t engine;
-    bool hid;
+    uintptr_t engine = 0;
+    float forced = NAN;
 };
 
 const int UI_ENGINE_OBJECT = 0x18, ENGINE_NAME = 0x8, NAME_LIMIT = 64, TEXT_COLOR = 0x384, TEXT_FLAGS = 0x403;
@@ -413,6 +414,9 @@ inline int part_named(const std::string& name) {
             if (name == g) return p;
     return -1;
 }
+
+inline bool is_part(int part, const char* key) { return part >= 0 && part < HUD_PART_COUNT && !strcmp(HUD_PARTS[part].key, key); }
+inline bool level_number(const std::string& name, int part) { return name == "T_LegendLevel" || name == "T_Emblem" || (name == "T_Level" && is_part(part, "level")); }
 
 inline bool node_alive(const HudNode& n) { return !n.dead && ui.vtable_of(n.element) == n.vtable && (!n.engine || rdv<uintptr_t>(n.engine) == n.engine_vtable); }
 
@@ -439,20 +443,33 @@ inline bool ui_alive(uintptr_t element) {
 
 inline bool track_element(int part, const std::string& id) { return part >= 0 && part == part_named("HudZombieHiveCounter") && id == "I_Hive"; }
 
+inline void add_root(uintptr_t element, int part) {
+    auto r = hud_known_roots.find(element);
+    if (r != hud_known_roots.end() && hud_roots[r->second].vtable == ui.vtable_of(element) && hud_roots[r->second].part == part) return;
+    hud_known_roots[element] = hud_roots.size();
+    hud_roots.push_back({element, ui.vtable_of(element), part});
+}
+
+inline void find_level_numbers(uintptr_t element, int depth) {
+    if (depth > HUD_MAX_DEPTH || !ui_alive(element)) return;
+    for (int i = 0, n = ui.children_count(element); i < n; i++) {
+        uintptr_t c = ui.child(element, i);
+        if (!ui_alive(c)) continue;
+        if (level_number(ui.name_of(c), -1)) add_root(c, LEVEL_NUMBER);
+        else find_level_numbers(c, depth + 1);
+    }
+}
+
 inline void walk_hud(uintptr_t element, int part, int depth) {
     if (depth > HUD_MAX_DEPTH || !ui.children_count || !ui_alive(element)) return;
     int n = ui.children_count(element);
     for (int i = 0; i < n && (int)hud_nodes.size() < HUD_MAX_ELEMENTS; i++) {
         uintptr_t c = ui.child(element, i);
         if (!ui_alive(c)) continue;
-        int named = part_named(ui.name_of(c)), p = named >= 0 ? named : part;
-        if (named >= 0) {
-            auto r = hud_known_roots.find(c);
-            if (r == hud_known_roots.end() || hud_roots[r->second].vtable != ui.vtable_of(c)) {
-                hud_known_roots[c] = hud_roots.size();
-                hud_roots.push_back({c, ui.vtable_of(c), named, 0, false});
-            }
-        }
+        std::string name = ui.name_of(c);
+        int named = part_named(name), p = named >= 0 ? named : part;
+        if (named >= 0) add_root(c, named);
+        else if (level_number(name, part)) add_root(c, LEVEL_NUMBER);
         auto known = hud_known.find(c);
         if (known == hud_known.end() || !node_alive(hud_nodes[known->second])) {
             uintptr_t at = 0;
@@ -488,13 +505,14 @@ inline void write_color(const HudNode& n, const float rgb[3]) {
 using OpacityFn = void(__fastcall*)(uintptr_t engine, float opacity);
 inline OpacityFn opacity_original = nullptr;
 inline std::mutex hidden_mx;
-inline std::unordered_map<uintptr_t, float> hidden_engines;
+struct Forced { float game, shown; };
+inline std::unordered_map<uintptr_t, Forced> forced_engines;
 
 inline void __fastcall opacity_hook(uintptr_t engine, float opacity) {
     {
         std::lock_guard<std::mutex> l(hidden_mx);
-        auto it = hidden_engines.find(engine);
-        if (it != hidden_engines.end()) it->second = opacity, opacity = 0;
+        auto it = forced_engines.find(engine);
+        if (it != forced_engines.end()) it->second.game = opacity, opacity = it->second.shown;
     }
     opacity_original(engine, opacity);
 }
@@ -511,15 +529,15 @@ inline bool install_opacity_hook(HMODULE engine) {
     return opacity_original != nullptr;
 }
 
-inline void unhide(HudRoot& r) {
+inline void release_opacity(HudRoot& r) {
     float game_opacity = 1.0f;
     {
         std::lock_guard<std::mutex> l(hidden_mx);
-        auto it = hidden_engines.find(r.engine);
-        if (it != hidden_engines.end()) game_opacity = it->second, hidden_engines.erase(it);
+        auto it = forced_engines.find(r.engine);
+        if (it != forced_engines.end()) game_opacity = it->second.game, forced_engines.erase(it);
     }
-    r.hid = false;
-    if (ui.set_opacity && ui.vtable_of(r.element) == r.vtable) ui.set_opacity(r.element, game_opacity);
+    r.forced = NAN;
+    if (ui.set_opacity && ui.vtable_of(r.element) == r.vtable && rdv<uintptr_t>(r.element + UI_ENGINE_OBJECT) == r.engine && ui_alive(r.element)) ui.set_opacity(r.element, game_opacity);
 }
 
 inline void forget_hud() {
@@ -527,7 +545,7 @@ inline void forget_hud() {
     for (auto& n : hud_nodes)
         if (n.wrote && node_alive(n)) write_color(n, n.original);
     for (auto& r : hud_roots)
-        if (r.hid) unhide(r);
+        if (!std::isnan(r.forced)) release_opacity(r);
     hud_nodes.clear(), hud_roots.clear(), hud_known.clear(), hud_engines.clear(), hud_known_roots.clear(), hud_root = 0;
 }
 
@@ -549,27 +567,52 @@ inline const config::HudColor* part_color(int part) {
 }
 
 inline bool part_hidden(int part) {
+    if (part == LEVEL_NUMBER) return config::cfg.hide_level_number;
     auto it = config::cfg.hud_parts.find(HUD_PARTS[part].key);
     return it != config::cfg.hud_parts.end() && it->second.hidden;
 }
 
-inline void hide_parts() {
+inline bool part_kept(int part) {
+    static const char* const FADING[] = {"health", "level", "weapon", "equipment", "radar", "xp"};
+    return config::cfg.hud_keep && std::any_of(std::begin(FADING), std::end(FADING), [&](const char* key) { return is_part(part, key); });
+}
+
+inline void force_opacity() {
     if (!opacity_original || !ui.get_opacity || !ui.set_opacity) return;
     for (auto& r : hud_roots) {
-        if (ui.vtable_of(r.element) != r.vtable || !ui_alive(r.element)) continue;
-        uintptr_t engine = rdv<uintptr_t>(r.element + UI_ENGINE_OBJECT);
-        bool hide = part_hidden(r.part) && engine;
-        if (hide && !r.hid) {
-            {
-                std::lock_guard<std::mutex> l(hidden_mx);
-                hidden_engines[engine] = ui.get_opacity(r.element);
-            }
-            r.hid = true, r.engine = engine;
-            opacity_original(engine, 0);
-        } else if (!hide && r.hid) {
-            unhide(r);
+        bool alive = ui.vtable_of(r.element) == r.vtable && ui_alive(r.element);
+        uintptr_t engine = alive ? rdv<uintptr_t>(r.element + UI_ENGINE_OBJECT) : 0;
+        float want = !engine ? NAN : part_hidden(r.part) ? 0.0f : part_kept(r.part) ? 1.0f : NAN;
+        if (engine == r.engine && (want == r.forced || (std::isnan(want) && std::isnan(r.forced)))) continue;
+        if (!std::isnan(r.forced)) release_opacity(r);
+        r.engine = engine;
+        if (std::isnan(want)) continue;
+        {
+            std::lock_guard<std::mutex> l(hidden_mx);
+            forced_engines[engine] = {ui.get_opacity(r.element), want};
         }
+        r.forced = want;
+        opacity_original(engine, want);
     }
+}
+
+using ShowPartFn = void(__fastcall*)(uintptr_t element, bool show, bool at_once);
+inline ShowPartFn show_part_original = nullptr;
+inline uintptr_t vt_stamina = 0;
+const char* const SHOW_PART_CODE = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 0F B6 41 30 41 0F B6 F8 24 01 0F B6 F2";
+inline const uint8_t SHOW_PART_PROLOGUE[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20};
+
+inline void __fastcall show_part_hook(uintptr_t element, bool show, bool at_once) {
+    show_part_original(element, show || (config::cfg.hud_keep && *(uintptr_t*)element == vt_stamina), at_once);
+}
+
+inline bool install_keep_hook(uintptr_t gamedll) {
+    if (show_part_original) return true;
+    vt_stamina = game::find_vtable(gamedll, "HudStamina");
+    auto hits = game::find_code(gamedll, SHOW_PART_CODE, 2);
+    if (vt_stamina && hits.size() == 1)
+        if (uintptr_t t = game::detour(hits[0], SHOW_PART_PROLOGUE, sizeof SHOW_PART_PROLOGUE, (void*)show_part_hook)) show_part_original = (ShowPartFn)t;
+    return show_part_original != nullptr;
 }
 
 inline void wanted_color(const HudNode& n, const float from[3], float out[3]) {
@@ -841,7 +884,7 @@ inline void apply_hud() {
         memcpy(n.written, want, sizeof want);
         n.wrote = memcmp(want, n.original, sizeof want) != 0;
     }
-    hide_parts();
+    force_opacity();
 }
 
 inline int hud_element_offset = -1;
@@ -889,11 +932,38 @@ struct ObjectList { uintptr_t* data; uint32_t size, capacity; };
 inline bool(__fastcall* list_objects)(ObjectList* out, const void* cls) = nullptr;
 inline const void*(__fastcall* screen_class)() = nullptr;
 
-inline std::vector<uintptr_t> live_screens() {
+const uint8_t LIST_OBJECTS_CODE[] = {0x40, 0x53, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0xC7, 0x41, 0x08, 0, 0, 0, 0, 0x4C, 0x8B, 0xFA, 0x48, 0x8B, 0x1D};
+const int OBJECT_SET_LOCK = 0x28, MAX_OBJECT_SETS = 256;
+inline uintptr_t* object_sets = nullptr;
+
+inline uintptr_t* object_sets_of(uintptr_t list_fn) {
+    uintptr_t at = list_fn + sizeof LIST_OBJECTS_CODE;
+    return list_fn && !memcmp((const void*)list_fn, LIST_OBJECTS_CODE, sizeof LIST_OBJECTS_CODE) ? (uintptr_t*)(at + 4 + *(const int32_t*)at) : nullptr;
+}
+
+struct ObjectSetLocks {
+    std::vector<CRITICAL_SECTION*> held;
+    bool all = true;
+    ObjectSetLocks() {
+        for (uintptr_t node = object_sets ? *object_sets : 0; node && all; node = *(uintptr_t*)node) {
+            auto* lock = (CRITICAL_SECTION*)(*(uintptr_t*)(node - 8) + OBJECT_SET_LOCK);
+            all = held.size() < MAX_OBJECT_SETS && TryEnterCriticalSection(lock);
+            if (all) held.push_back(lock);
+        }
+    }
+    ~ObjectSetLocks() { for (auto* lock : held) LeaveCriticalSection(lock); }
+};
+
+inline bool live_screens(std::vector<uintptr_t>& out) {
     static ObjectList found{};
-    if (!list_objects || !screen_class) return {};
-    list_objects(&found, screen_class());
-    return std::vector<uintptr_t>(found.data, found.data + found.size);
+    out.clear();
+    if (!list_objects || !screen_class) return true;
+    const void* cls = screen_class();
+    ObjectSetLocks locks;
+    if (!locks.all) return false;
+    list_objects(&found, cls);
+    out.assign(found.data, found.data + found.size);
+    return true;
 }
 
 inline bool relocalize_text(uintptr_t engine_text) {
@@ -927,6 +997,8 @@ inline bool locate_engine(HMODULE engine) {
     ui.name_of = engine_name_of, ui.kind_of = engine_kind_of, ui.vtable_of = engine_vtable_of, ui.text_alpha = engine_text_alpha;
     set_raw_text = (decltype(set_raw_text))get("?SetText@IUIText@@UEAAXAEBV?$string_base@D@ttl@@@Z");
     list_objects = (decltype(list_objects))get("?FindAllGuiObjects@IUIManager@@SA_NAEAV?$vectorm@$0EN@PEAVIObject@gui@@@ttl@@PEBVCRTTI@@@Z");
+    object_sets = object_sets_of((uintptr_t)list_objects);
+    if (!object_sets) list_objects = nullptr;
     screen_class = (decltype(screen_class))get("?GetNativeClass@IUIScreen@@SAPEBVCRTTI@@XZ");
     engine_text_vtables.clear();
     for (const char* cls : {"CUIText", "CUITextPresenter", "CUIProgressText"})
@@ -939,7 +1011,7 @@ inline void locate(uintptr_t gamedll) {
 }
 
 inline bool hud_colors_on() {
-    if (config::cfg.hud_tint.on) return true;
+    if (config::cfg.hud_tint.on || config::cfg.hud_keep || config::cfg.hide_level_number) return true;
     for (auto& [key, h] : config::cfg.hud_parts)
         if (h.on || h.hidden) return true;
     return false;
@@ -965,7 +1037,7 @@ inline RopeState rope_state_in(uintptr_t element, int depth) {
 inline RopeState rope_state() {
     if (!ui.shown || !ui.children_count) return ROPE_HIDDEN;
     for (auto& r : hud_roots)
-        if (!strcmp(HUD_PARTS[r.part].key, "rope") && ui.vtable_of(r.element) == r.vtable)
+        if (is_part(r.part, "rope") && ui.vtable_of(r.element) == r.vtable)
             if (RopeState s = rope_state_in(r.element, 0); s != ROPE_HIDDEN) return s;
     return ROPE_HIDDEN;
 }
@@ -1003,7 +1075,7 @@ inline bool install_health_hook(uintptr_t gamedll) {
 
 inline bool game_crosshair_shown() {
     for (auto& r : hud_roots)
-        if (!strcmp(HUD_PARTS[r.part].key, "crosshair") && ui.vtable_of(r.element) == r.vtable) return !ui.shown || ui.shown(r.element);
+        if (is_part(r.part, "crosshair") && ui.vtable_of(r.element) == r.vtable) return !ui.shown || ui.shown(r.element);
     return false;
 }
 
@@ -1032,21 +1104,37 @@ inline void find_uv_again(void (*logf)(const char*, ...)) {
     if (game::reload_descs()) logf("uv light: items read again %lu ms after they moved", (unsigned long)(now - lost_at));
 }
 
-inline uintptr_t live_hud_root() {
-    uintptr_t best = 0;
+inline bool live_hud_root(uintptr_t& best) {
+    std::vector<uintptr_t> screens;
+    if (!live_screens(screens)) return false;
+    best = 0;
     int most = 0;
-    for (uintptr_t s : live_screens()) {
+    for (uintptr_t s : screens) {
         if (hud_element_offset < 0 || rdv<uintptr_t>(s) != game::g.vt_hud || !rdv<uintptr_t>(s + hud_element_offset + UI_ENGINE_OBJECT) || !ui_alive(s + hud_element_offset)) continue;
         int n = ui.children_count(s + hud_element_offset);
         if (n > most) most = n, best = s + hud_element_offset;
     }
-    return best;
+    return true;
 }
 
 inline bool colored_texts() {
     for (auto& [key, text] : config::cfg.texts)
         if (text.find(COLOR_OPEN) != std::string::npos) return true;
     return false;
+}
+
+inline void find_menu_numbers() {
+    const DWORD EVERY_MS = 250;
+    static DWORD at = 0;
+    if (!config::cfg.hide_level_number || GetTickCount() - at < EVERY_MS) return;
+    std::vector<uintptr_t> screens;
+    if (!live_screens(screens)) return;
+    at = GetTickCount();
+    for (uintptr_t s : screens) {
+        if (game::class_name(s).find("MenuSkills") == std::string::npos) continue;
+        int offset = game::base_offset(game::g.base, rdv<uintptr_t>(s), "IUIElement");
+        if (offset >= 0) find_level_numbers(s + offset, 0);
+    }
 }
 
 inline void keep_hud(void (*log)(const char*, ...)) {
@@ -1056,8 +1144,9 @@ inline void keep_hud(void (*log)(const char*, ...)) {
     bool colors = hud_colors_on(), on = colors || colored_texts() || config::cfg.crosshair.on || config::cfg.rope.on;
     if ((!on && !was_on) || !ui.children_count) return;
     if (GetTickCount() - looked_at > (hud_root ? RECHECK_MS : LOOK_MS) || (hud_root && rdv<uintptr_t>(hud_root) != hud_root_vtable)) {
+        uintptr_t root = 0;
+        if (!live_hud_root(root)) return;
         looked_at = GetTickCount();
-        uintptr_t root = live_hud_root();
         if (root != hud_root || !hud_found()) {
             find_hud(root);
             walked_at = GetTickCount();
@@ -1067,6 +1156,7 @@ inline void keep_hud(void (*log)(const char*, ...)) {
     }
     std::lock_guard<std::mutex> l(hud_mx);
     if (hud_root && GetTickCount() - walked_at > HUD_REWALK_MS) walked_at = GetTickCount(), walk_hud(hud_root, -1, 0);
+    find_menu_numbers();
     if (colors || was_on) apply_hud();
     was_on = colors;
 }

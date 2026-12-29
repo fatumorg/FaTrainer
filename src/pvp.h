@@ -384,16 +384,21 @@ inline void aim_angles(cheats::Vec3 eye, cheats::Vec3 target, float& yaw, float&
 inline double reaction(bool instant) { return cheats::reaction_time(instant); }
 
 const double FORGET_ATTACK = 0.5;
-struct Notice { double react_at = -1, last = -1; };
+struct Notice { double react_at = -1, last = -1; float luck = 0; };
 inline std::map<std::pair<uintptr_t, int>, Notice> notices;
 
 inline bool noticed(uintptr_t who, int attack, bool seen, double now, bool instant) {
     if (instant) return true;
     Notice& n = notices[{who, attack}];
-    if (now - n.last > FORGET_ATTACK) n = {};
+    if (n.last < 0 || now - n.last > FORGET_ATTACK) n = {-1, now, cheats::roll()};
     n.last = now;
-    if (n.react_at < 0 && seen) n.react_at = now + reaction(false);
+    if (n.react_at < 0 && cheats::evades(n.luck, seen)) n.react_at = now + reaction(false);
     return n.react_at >= 0 && now >= n.react_at;
+}
+
+inline bool lucky(uintptr_t who, int attack) {
+    auto n = notices.find({who, attack});
+    return n != notices.end() && cheats::evades(n->second.luck, false);
 }
 
 const float TACKLE_REACH = 9, TACKLE_SPEED = 11, TACKLE_HEIGHT = 2.5f, POUND_REACH = 9, POUND_FALL = 8, POUND_ABOVE = 1.5f;
@@ -470,7 +475,7 @@ inline void auto_evade() {
         bool found = view && game::g.player_control >= 0 && position_of(by + game::g.player_control, &at);
         if (found) at.y += BODY_HEIGHT * 0.6f;
         bool reacted = noticed(by, config::EVADE_TACKLE, found && in_sight(m, eye, at), now, instant);
-        if ((instant || (reacted && found && game_lets_dodge(me, facing(m, eye, at)))) && break_tackle(me, now)) logf_hook("dodge: broke the hunter's tackle off");
+        if ((instant || (reacted && game_lets_dodge(me, lucky(by, config::EVADE_TACKLE) ? 1 : found ? facing(m, eye, at) : 0))) && break_tackle(me, now)) logf_hook("dodge: broke the hunter's tackle off");
     }
     if (!view) return;
     run_pending_dodge(now);
@@ -506,7 +511,13 @@ inline void auto_evade() {
     }
     tracks.swap(next);
     double at = pounced_at.exchange(-1);
-    if (uv && at >= 0) felt_at = now + reaction(instant);
+    if (uv && at >= 0) {
+        Vec3 from;
+        bool seen = game::g.player_control >= 0 && position_of(pouncer + game::g.player_control, &from) && in_sight(m, eye, {from.x, from.y + BODY_HEIGHT * 0.6f, from.z});
+        uintptr_t by = pouncer;
+        noticed(by, config::EVADE_POUNCE, seen, now, instant);
+        if (instant || notices[{by, config::EVADE_POUNCE}].react_at >= 0) felt_at = now + reaction(instant);
+    }
     if (felt_at >= 0 && now >= felt_at && now >= aim_until) {
         aim_at = pouncer, aim_until = now + AIM_SECONDS, uv_at = now + (instant ? 0 : TURN_BEFORE_UV);
         logf_hook("dodge: pounce on you, turning to the hunter and turning UV on");

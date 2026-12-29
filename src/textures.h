@@ -131,6 +131,65 @@ inline Image load_png(const std::string& path) {
     return img;
 }
 
+struct Frame { Image image; DWORD ms; };
+const int MOST_FRAMES = 200, GIF_SIDE = 256;
+
+inline int gif_number(IWICMetadataQueryReader* from, const wchar_t* name, int otherwise = 0) {
+    PROPVARIANT v{};
+    if (!from || FAILED(from->GetMetadataByName(name, &v))) return otherwise;
+    return v.vt == VT_UI1 ? v.bVal : v.vt == VT_UI2 ? v.uiVal : v.vt == VT_BOOL ? v.boolVal != 0 : otherwise;
+}
+
+inline std::vector<Frame> load_gif(const std::string& path) {
+    const int CLEAR_AFTER = 2, RESTORE_AFTER = 3, SHORTEST_DELAY = 2, USUAL_DELAY = 10;
+    Com<IWICBitmapDecoder> decoder;
+    Com<IWICMetadataQueryReader> about;
+    UINT count = 0;
+    auto* f = png_factory();
+    if (!f || FAILED(f->CreateDecoderFromFilename(wide_path(path).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.out())) || FAILED(decoder->GetFrameCount(&count))) return {};
+    decoder->GetMetadataQueryReader(about.out());
+    int w = gif_number(about, L"/logscrdesc/Width"), h = gif_number(about, L"/logscrdesc/Height");
+    if (w <= 0 || h <= 0 || w > MAX_SIDE || h > MAX_SIDE) return {};
+    float fit = std::min(1.0f, (float)GIF_SIDE / std::max(w, h));
+    int out_w = std::max(1, (int)(w * fit)), out_h = std::max(1, (int)(h * fit));
+    Image canvas(w, h);
+    std::vector<Frame> out;
+    for (UINT i = 0; i < count && i < (UINT)MOST_FRAMES; i++) {
+        Com<IWICBitmapFrameDecode> frame;
+        Com<IWICMetadataQueryReader> info;
+        Com<IWICFormatConverter> pixels;
+        UINT fw = 0, fh = 0;
+        if (FAILED(decoder->GetFrame(i, frame.out())) || FAILED(frame->GetSize(&fw, &fh)) || !fw || !fh || fw > (UINT)MAX_SIDE || fh > (UINT)MAX_SIDE ||
+            FAILED(f->CreateFormatConverter(pixels.out())) || FAILED(pixels->Initialize(frame, PIXELS_BGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+            break;
+        Image part((int)fw, (int)fh);
+        if (FAILED(pixels->CopyPixels(nullptr, fw * 4, fw * fh * 4, (BYTE*)part.px.data()))) break;
+        frame->GetMetadataQueryReader(info.out());
+        int left = gif_number(info, L"/imgdesc/Left"), top = gif_number(info, L"/imgdesc/Top"), after = gif_number(info, L"/grctlext/Disposal"), delay = gif_number(info, L"/grctlext/Delay", USUAL_DELAY);
+        Image before = after == RESTORE_AFTER ? canvas : Image();
+        for (int y = 0; y < part.h; y++)
+            for (int x = 0; x < part.w; x++)
+                if (part.at(x, y) >> 24 && canvas.holds(left + x, top + y)) canvas.at(left + x, top + y) = swap_red_blue(part.at(x, y));
+        out.push_back({scaled(canvas, out_w, out_h), (DWORD)(delay < SHORTEST_DELAY ? USUAL_DELAY : delay) * 10});
+        if (after == RESTORE_AFTER) canvas = std::move(before);
+        if (after != CLEAR_AFTER) continue;
+        for (int y = 0; y < part.h; y++)
+            for (int x = 0; x < part.w; x++)
+                if (canvas.holds(left + x, top + y)) canvas.at(left + x, top + y) = 0;
+    }
+    return out;
+}
+
+inline size_t frame_at(const std::vector<Frame>& frames, uint64_t ms) {
+    uint64_t all = 0;
+    for (auto& f : frames) all += f.ms;
+    if (!all) return 0;
+    ms %= all;
+    size_t i = 0;
+    while (ms >= frames[i].ms) ms -= frames[i++].ms;
+    return i;
+}
+
 inline bool save_png(const std::string& path, const Image& img) {
     auto* f = png_factory();
     if (!f || img.empty()) return false;
@@ -167,7 +226,9 @@ inline std::string folder() {
 
 inline std::string png_path(const std::string& name) { return folder() + "\\" + file_key(name) + ".png"; }
 
-struct Custom { Image image; int version; };
+inline std::string gif_path(const std::string& name) { return folder() + "\\" + file_key(name) + ".gif"; }
+
+struct Custom { Image image; int version; std::vector<Frame> frames; };
 inline std::map<std::string, Custom> customs;
 inline int last_version = 0;
 inline bool customs_loaded = false;
@@ -175,26 +236,36 @@ inline bool customs_loaded = false;
 inline void load_customs() {
     customs.clear();
     customs_loaded = true;
-    WIN32_FIND_DATAA found;
-    HANDLE list = FindFirstFileA((folder() + "\\*.png").c_str(), &found);
-    if (list == INVALID_HANDLE_VALUE) return;
-    do {
-        Image img = load_png(folder() + "\\" + found.cFileName);
-        if (!img.empty()) customs[file_key(found.cFileName)] = {std::move(img), ++last_version};
-    } while (FindNextFileA(list, &found));
-    FindClose(list);
+    for (bool moving : {false, true}) {
+        WIN32_FIND_DATAA found;
+        HANDLE list = FindFirstFileA((folder() + (moving ? "\\*.gif" : "\\*.png")).c_str(), &found);
+        if (list == INVALID_HANDLE_VALUE) continue;
+        do {
+            std::string path = folder() + "\\" + found.cFileName;
+            std::vector<Frame> frames;
+            if (moving) frames = load_gif(path);
+            Image img = !moving ? load_png(path) : frames.empty() ? Image() : frames[0].image;
+            if (frames.size() < 2) frames.clear();
+            if (!img.empty()) customs[file_key(found.cFileName)] = {std::move(img), ++last_version, std::move(frames)};
+        } while (FindNextFileA(list, &found));
+        FindClose(list);
+    }
 }
+
+inline bool has_gif(const std::string& name) { return GetFileAttributesA(gif_path(name).c_str()) != INVALID_FILE_ATTRIBUTES; }
 
 inline bool keep_custom(const std::string& name, const Image& img) {
     CreateDirectoryA(folder().c_str(), nullptr);
     if (!save_png(png_path(name), img)) return false;
-    customs[file_key(name)] = {img, ++last_version};
+    customs[file_key(name)] = {img, ++last_version, {}};
     return true;
 }
 
 inline bool forget_custom(const std::string& name) {
-    if (!DeleteFileA(png_path(name).c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+    bool moving = has_gif(name);
+    if (!DeleteFileA((moving ? gif_path(name) : png_path(name)).c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
     customs.erase(file_key(name));
+    if (Image img = moving ? load_png(png_path(name)) : Image(); !img.empty()) customs[file_key(name)] = {img, ++last_version, {}};
     return true;
 }
 
@@ -282,8 +353,10 @@ inline const std::vector<uintptr_t>& hud_trees() {
     static DWORD looked_at = 0;
     static std::vector<uintptr_t> trees;
     if (looked_at && GetTickCount() - looked_at < LOOK_MS) return trees;
+    std::vector<uintptr_t> screens;
+    if (!visuals::live_screens(screens)) return trees;
     looked_at = std::max<DWORD>(GetTickCount(), 1), trees.clear();
-    for (uintptr_t screen : visuals::live_screens()) {
+    for (uintptr_t screen : screens) {
         uintptr_t engine = rdv<uintptr_t>(screen + visuals::UI_ENGINE_OBJECT), manager = engine ? rdv<uintptr_t>(engine + UI_MANAGER) : 0;
         if (uintptr_t tree = manager ? rdv<uintptr_t>(manager + UI_TREE) : 0) trees.push_back(tree);
     }
@@ -450,10 +523,14 @@ inline Image read_picture(const Found& f) {
 }
 
 struct Patch { Place place; const Custom* custom; };
+struct Moving { int x, y; std::vector<Frame> frames; size_t shown; };
 struct Sheet {
     uintptr_t render = 0;
     ID3D11ShaderResourceView* views[2] = {};
     std::vector<int> versions;
+    ID3D11Texture2D* texture = nullptr;
+    std::vector<Moving> moving;
+    bool mips = false;
 };
 inline std::map<uintptr_t, Sheet> sheets;
 
@@ -464,6 +541,7 @@ inline void put_back(uintptr_t texture, Sheet& s) {
         if (rdv<uintptr_t>(s.render + RENDER_ACTIVE_COLOR) == (uintptr_t)s.views[1]) wr(s.render + RENDER_ACTIVE_COLOR, color ? color : own);
     }
     for (auto*& v : s.views) retire(v), v = nullptr;
+    retire(s.texture), s.texture = nullptr;
 }
 
 inline void put_all_back() {
@@ -482,17 +560,38 @@ inline bool build_sheet(uintptr_t texture, const std::vector<Patch>& patches, Sh
     Com<ID3D11Texture2D> sheet;
     sheet.p = make_texture(whole ? first.w : source.w, whole ? first.h : source.h, source.mips > 1, false);
     if (!sheet.p) return false;
-    if (whole) upload(sheet, first, 0, 0);
+    auto keep_moving = [&](const Custom& c, int x, int y, int w, int h) {
+        if (c.frames.empty()) return;
+        Moving m{x, y, {}, 0};
+        for (auto& f : c.frames) m.frames.push_back({scaled(f.image, w, h), f.ms});
+        s.moving.push_back(std::move(m));
+    };
+    if (whole) upload(sheet, first, 0, 0), keep_moving(*patches[0].custom, 0, 0, first.w, first.h);
     else if (!draw_copy(own, sheet, 0, 0, source.w, source.h)) return false;
     for (auto& p : patches) {
         if (whole) break;
         float fx = (float)source.w / p.place.sheet_w, fy = (float)source.h / p.place.sheet_h;
         int x = (int)(p.place.x * fx), y = (int)(p.place.y * fy), w = (int)(p.place.w * fx), h = (int)(p.place.h * fy);
-        if (w > 0 && h > 0 && x + w <= source.w && y + h <= source.h) upload(sheet, scaled(p.custom->image, w, h), x, y);
+        if (w > 0 && h > 0 && x + w <= source.w && y + h <= source.h) upload(sheet, scaled(p.custom->image, w, h), x, y), keep_moving(*p.custom, x, y, w, h);
     }
     for (int i = 0; i < 2; i++) s.views[i] = view_of(sheet, color[i]);
-    if (source.mips > 1 && s.views[1]) ctx->GenerateMips(s.views[1]);
+    s.mips = source.mips > 1;
+    if (s.mips && s.views[1]) ctx->GenerateMips(s.views[1]);
+    if (!s.moving.empty()) sheet->AddRef(), s.texture = sheet;
     return s.views[0] && s.views[1];
+}
+
+inline void move_pictures(uint64_t ms) {
+    for (auto& [at, s] : sheets) {
+        bool changed = false;
+        for (auto& m : s.moving) {
+            size_t i = frame_at(m.frames, ms);
+            if (i == m.shown) continue;
+            m.shown = i, changed = true;
+            upload(s.texture, m.frames[i].image, m.x, m.y);
+        }
+        if (changed && s.mips) ctx->GenerateMips(s.views[1]);
+    }
 }
 
 inline void keep() {
@@ -509,6 +608,7 @@ inline void keep() {
         return;
     }
     if (!customs_loaded) load_customs();
+    move_pictures(GetTickCount64());
     DWORD now = GetTickCount();
     bool changed = indexed_version != last_version;
     if (!changed && now - kept_at < KEEP_MS) return;
@@ -545,12 +645,13 @@ inline void keep() {
         Sheet s;
         if (!build_sheet(texture, list, s)) {
             for (auto* v : s.views) retire(v);
+            retire(s.texture);
             continue;
         }
         s.versions = versions;
         wr(s.render + RENDER_ACTIVE, (uintptr_t)s.views[0]);
         wr(s.render + RENDER_ACTIVE_COLOR, (uintptr_t)s.views[1]);
-        sheets[texture] = s;
+        sheets[texture] = std::move(s);
     }
 }
 

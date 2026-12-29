@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include "obs.h"
 #include "app.h"
 #include "brand.h"
 #include "color.h"
@@ -1913,7 +1914,8 @@ inline bool part_row(const char* label, const std::string& key, std::map<std::st
 inline bool hud_colors_card() {
     auto& c = config::cfg;
     bool changed = false;
-    begin_card("hud_colors", "HUD COLORS");
+    begin_card("hud_colors", "HUD");
+    changed |= switch_row("Always show the HUD", "Health, stamina, weapon, throwable, radar, legend level and XP bars no longer fade out.", c.hud_keep);
     changed |= switch_row("Tint the whole HUD", "Every bar, icon and text of the HUD takes on this color, keeping its own brightness.", c.hud_tint.on);
     ImGui::BeginDisabled(!c.hud_tint.on);
     ImGui::AlignTextToFramePadding();
@@ -1979,9 +1981,9 @@ inline void draw_crosshair(ImDrawList* dl, ImVec2 c, const config::Crosshair& x,
     }
 }
 
-inline void draw_crosshair_overlay(const config::Crosshair& x) {
+inline void draw_crosshair_overlay(ImDrawList* dl, const config::Crosshair& x) {
     ImVec2 size = ImGui::GetIO().DisplaySize;
-    draw_crosshair(ImGui::GetBackgroundDrawList(), {std::floor(size.x / 2), std::floor(size.y / 2)}, x, 1.0f);
+    draw_crosshair(dl, {std::floor(size.x / 2), std::floor(size.y / 2)}, x, 1.0f);
 }
 
 inline config::Crosshair rope_look(int state) {
@@ -3189,6 +3191,18 @@ inline void settings_page() {
     if (switch_row("Beta builds", "Also update to the beta build when it is newer than the latest release. It may have bugs. Takes effect the next time the game starts.", beta))
         c.beta = beta, changed = true;
 #endif
+    end_card();
+
+    begin_card("recording", "RECORDING");
+#if FATRAINER_VISUALS
+    const char* hides = "Recordings, streams and screenshots do not show the menu. Your textures, HUD and crosshair stay in them.";
+#else
+    const char* hides = "Recordings, streams and screenshots do not show the menu, ESP, aim circle, wheel, lists and messages. Your textures, HUD and crosshair stay in them.";
+#endif
+    if (switch_row("OBS Spoof", hides, c.obs_spoof)) changed = true;
+    if (game::on_wine()) note("On Linux the recorder has to capture the game window. A recording of the whole screen shows everything.");
+    if (c.obs_spoof && obs::state == obs::EXCLUSIVE) note("Not working in exclusive fullscreen: only the menu is drawn, and recordings show it. Set the game to a borderless window.");
+    if (c.obs_spoof && obs::state == obs::UNSUPPORTED) note(game::on_wine() ? "Not working inside gamescope: only the menu is drawn, and recordings show it." : "Needs Windows 10 version 2004 or newer: only the menu is drawn, and recordings show it.");
     end_card();
 
     begin_card("sidebar", "SIDEBAR");

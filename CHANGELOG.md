@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0 b36
+
+Lobby Update
+
+- New: Land next to the target on the Spit aimbot. The share of spits you set lands on the ground beside the target, on the side it runs to, instead of sticking to it. It starts at 40%.
+- New: Always show the HUD on the Visuals page. Health, stamina, weapon, throwable, radar, legend level and XP bars no longer fade out.
+- New: Custom textures can be GIFs, for example legend_emblem_5.gif. They move in the HUD and the menus.
+- New: Hide the legend level number, next to the custom textures.
+- New: OBS Spoof on the Settings page. Recordings, streams and screenshots do not show the menu, ESP, aim circle, wheel, lists and messages, while your textures, HUD and crosshair stay in them. On Windows it needs Windows 10 version 2004 or newer and a borderless window; on Linux the recorder has to capture the game window, not the whole screen, and it does not work inside gamescope.
+- Changed: Human evades now try to evade about 85% of the attacks you can see and about 12% of those from behind or out of sight, for tackles, pounces, ground pounds and spits.
+- Changed: a spit that follows its target now flies over or around low cover instead of giving up.
+- Fixed: Throw aimbot also aimed the grappling hook, and Boomerang gave you another grappling hook each time you used one.
+- Fixed: the game could freeze while loading another map with HUD colors, HUD options, a custom crosshair or custom textures on.
+- This is a beta build. The HUD, GIFs, level number, grappling hook and map loading were checked in a running game. The spits and evades were checked by the self test only, and OBS Spoof in a preview window.
+
 ## 3.0 b35
 
 Lobby Update

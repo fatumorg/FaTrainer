@@ -18,7 +18,7 @@ namespace aim {
 using cheats::Vec3;
 
 struct Bone { int part; uint8_t bone; float height; };
-struct Target { Vec3 at, v; int kind; uintptr_t p; float health = NAN; const Bone* bone = nullptr; };
+struct Target { Vec3 at, v; int kind; uintptr_t p; float health = NAN; const Bone* bone = nullptr; Vec3 beside{}; };
 struct Seen { Vec3 at, v{}; double when; };
 struct Flight { float speed = 0; Vec3 pull{}; };
 
@@ -60,6 +60,8 @@ inline Target dummy{};
 inline std::map<uintptr_t, Seen> seen;
 
 inline float length(Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+
+inline bool lands_beside(const Target& t) { return t.beside.x != 0 || t.beside.z != 0; }
 
 inline float angle_between(Vec3 a, Vec3 b) {
     float n = length(a) * length(b);
@@ -176,11 +178,13 @@ inline float ai_health(uintptr_t ai) {
     return module && cheats::is_health_module(module) ? game::rdv<float>(module + cheats::MODULE_HEALTH, NAN) : NAN;
 }
 
+const float GROUND_LIFT = 0.15f, SHORT_OF_TARGET = 0.4f, BESIDE_MIN = 1.0f, BESIDE_MAX = 1.6f;
+
 inline bool follow(Target& t, double now) {
     Vec3 feet;
     if (!t.bone) return false;
 #if FATRAINER_DEV
-    if (t.p == dummy.p) return t.at = dummy.at, t.v = dummy.v, true;
+    if (dummy.p && t.p == dummy.p) return t.at = dummy.at, t.v = dummy.v, true;
 #endif
     if (t.kind == config::AIM_HUNTER || t.kind == config::AIM_SURVIVORS) {
         std::lock_guard<std::mutex> l(cheats::esp_mx);
@@ -188,8 +192,18 @@ inline bool follow(Target& t, double now) {
         if (it == cheats::seen_players.end() || it->health <= 0 || !cheats::alive(t.p)) return false;
         feet = it->feet, now = it->seen, t.health = it->health;
     } else if (game::g.human_control < 0 || game::rdv<uintptr_t>(t.p) != game::g.vt_human || (t.health = ai_health(t.p)) <= 0 || !cheats::position_of(t.p + game::g.human_control, &feet)) return false;
-    t.at = part_at(t.p, *t.bone, feet), t.v = speed_of(t.p, feet, now);
+    t.at = lands_beside(t) ? Vec3{feet.x + t.beside.x, feet.y + GROUND_LIFT, feet.z + t.beside.z} : part_at(t.p, *t.bone, feet);
+    t.v = speed_of(t.p, feet, now);
     return true;
+}
+
+inline Vec3 beside(Vec3 from, const Target& t, float out, bool right) {
+    Vec3 d{t.at.x - from.x, 0, t.at.z - from.z};
+    if (!cheats::flat_unit(d)) return {};
+    Vec3 side{d.z, 0, -d.x};
+    float going = t.v.x * side.x + t.v.z * side.z;
+    float k = std::fabs(going) > LEAST_SPEED ? (going > 0 ? out : -out) : right ? out : -out;
+    return {side.x * k - d.x * SHORT_OF_TARGET, 0, side.z * k - d.z * SHORT_OF_TARGET};
 }
 
 inline void offer_ai(std::vector<Candidate>& out, const config::Aim& a, Vec3 eye, Vec3 view, double now, uintptr_t keep) {
@@ -294,10 +308,17 @@ inline Vec3 toward(Vec3 from, Vec3 to, float speed) {
     return {d.x * k, d.y * k, d.z * k};
 }
 
-inline void chase(uintptr_t thrown, int weapon, float speed) {
-    if (!config::cfg.aim[weapon].homing) return;
+inline void chase(uintptr_t thrown, int weapon, float speed, const Target& t) {
+    if (!config::cfg.aim[weapon].homing || !t.bone) return;
     std::lock_guard<std::mutex> l(mx);
-    if (!targets[weapon].empty() && targets[weapon][0].bone) chases.push_back({thrown, game::rdv<uintptr_t>(thrown), targets[weapon][0], speed, cheats::now_seconds()});
+    chases.push_back({thrown, game::rdv<uintptr_t>(thrown), t, speed, cheats::now_seconds()});
+}
+
+inline bool clear_way(Vec3 from, Vec3& to) {
+    const float HEIGHTS[] = {0, 0.6f, -0.6f, 2.5f};
+    for (float h : HEIGHTS)
+        if (Vec3 at{to.x, to.y + h, to.z}; clear_line(from, at)) return to = at, true;
+    return false;
 }
 
 inline bool steer(Chase& c, double now) {
@@ -310,9 +331,10 @@ inline bool steer(Chase& c, double now) {
     if (!body) return length(c.set) == 0;
     Vec3 v = *velocity_of(body);
     if (length(c.set) > 0 && (angle_between(v, c.set) > KNOCKED || length(v) < length(c.set) / 2)) return false;
-    if (cheats::distance(at, c.target.at) < CHASE_REACH || !clear_line(at, c.target.at)) return true;
-    float speed = std::max(c.speed, length(c.target.v) + FASTER), when = cheats::distance(at, c.target.at) / speed;
-    c.set = toward(at, {c.target.at.x + c.target.v.x * when, c.target.at.y + c.target.v.y * when, c.target.at.z + c.target.v.z * when}, speed);
+    Vec3 to = c.target.at;
+    if (cheats::distance(at, to) < CHASE_REACH || !clear_way(at, to)) return true;
+    float speed = std::max(c.speed, length(c.target.v) + FASTER), when = cheats::distance(at, to) / speed;
+    c.set = toward(at, {to.x + c.target.v.x * when, to.y + c.target.v.y * when, to.z + c.target.v.z * when}, speed);
     set_velocity(body, &c.set);
     return true;
 }
@@ -435,7 +457,7 @@ inline bool aim_bullet(uintptr_t bullet) {
     return a.silent && redirect(at, v, down, targets[config::AIM_FIREARM], bullet_cone(a)) && game::wr<Vec3>(bullet + BULLET_SPEED, v);
 }
 
-inline bool aim_throw(uintptr_t thrown, Vec3& v) {
+inline bool aim_throw(uintptr_t thrown, Vec3& v, Target& used) {
     uintptr_t me = cheats::local_player();
     int weapon = cheats::playing_hunter() ? config::AIM_SPIT : config::AIM_THROW;
     if (!me || !cheats::is_on(AIM_CHEATS[weapon]) || game::rdv<uintptr_t>(thrown + THROWN_BY) != me || length(game::rdv<Vec3>(thrown + THROWN_SPEED)) > LEAST_SPEED || length(v) <= LEAST_SPEED) return false;
@@ -446,7 +468,12 @@ inline bool aim_throw(uintptr_t thrown, Vec3& v) {
     std::lock_guard<std::mutex> l(mx);
     flights[weapon] = {length(v), down};
     if (!a.silent || targets[weapon].empty()) return false;
-    v = velocity_toward(at, length(v), down, targets[weapon][0]);
+    used = targets[weapon][0];
+    if (weapon == config::AIM_SPIT && used.bone && cheats::roll() < a.beside) {
+        used.beside = beside(at, used, BESIDE_MIN + cheats::roll() * (BESIDE_MAX - BESIDE_MIN), cheats::roll() < 0.5f);
+        used.at = {used.at.x + used.beside.x, used.at.y - cheats::BODY_HEIGHT * used.bone->height + GROUND_LIFT, used.at.z + used.beside.z};
+    }
+    v = velocity_toward(at, length(v), down, used);
     return true;
 }
 
@@ -468,15 +495,16 @@ inline void throw_speed_hook(uintptr_t thrown, const Vec3* v) {
     if (v) cheats::logf_hook("aim: %s speed %.1f onto %.1f, mine %d, hunter %d", game::class_name(thrown).c_str(), length(*v), length(game::rdv<Vec3>(thrown + THROWN_SPEED)),
         game::rdv<uintptr_t>(thrown + THROWN_BY) == cheats::local_player(), cheats::playing_hunter());
 #endif
-    if (v && aim_throw(thrown, turned)) {
-        cheats::logf_hook("aim: throw turned %.0f degrees", angle_between(*v, turned));
+    Target used{};
+    if (v && aim_throw(thrown, turned, used)) {
+        cheats::logf_hook("aim: throw turned %.0f degrees%s", angle_between(*v, turned), lands_beside(used) ? ", next to the target" : "");
         v = &turned;
-        chase(thrown, cheats::playing_hunter() ? config::AIM_SPIT : config::AIM_THROW, length(turned));
+        chase(thrown, cheats::playing_hunter() ? config::AIM_SPIT : config::AIM_THROW, length(turned), used);
     }
     throw_speed_original(thrown, v);
 }
 
-inline bool aim_item(uintptr_t item, uintptr_t thrower, float speed, Vec3& at) {
+inline bool aim_item(uintptr_t item, uintptr_t thrower, float speed, Vec3& at, Target& used) {
     if (!thrower || thrower != cheats::local_player() || !cheats::is_on(AIM_CHEATS[config::AIM_THROW]) || !config::cfg.aim[config::AIM_THROW].silent) return false;
     int control = control_of(item);
     Vec3 from;
@@ -484,16 +512,29 @@ inline bool aim_item(uintptr_t item, uintptr_t thrower, float speed, Vec3& at) {
     if (control < 0 || (!cheats::position_of(item + control, &from) && !cheats::view_matrix(m, &from)) || !std::isfinite(from.x)) return false;
     std::lock_guard<std::mutex> l(mx);
     if (targets[config::AIM_THROW].empty()) return false;
-    const Target& t = targets[config::AIM_THROW][0];
+    const Target& t = used = targets[config::AIM_THROW][0];
     float when = cheats::distance(from, t.at) / speed;
     at = {t.at.x + t.v.x * when, t.at.y, t.at.z + t.v.z * when};
     return true;
 }
 
 inline void (*on_launch)(uintptr_t item) = nullptr;
+const size_t LAUNCHED_DESC = 0x470;
+
+inline const char* launched_id(uintptr_t item) {
+    uintptr_t desc = game::rdv<uintptr_t>(item + LAUNCHED_DESC);
+    const ItemInfo* info = desc ? game::str_at(game::rdv<uintptr_t>(desc + game::g.desc_name)) : nullptr;
+    return info ? info->id : "";
+}
+
+inline bool grappling_hook(const char* id) { return !strncmp(id, "Special_Hook", 12); }
 
 inline void launch_hook(uintptr_t item, uintptr_t thrower, const Vec3* at, bool marked, uintptr_t target) {
     Vec3 turned;
+    Target used{};
+    const char* id = launched_id(item);
+    if (thrower && thrower == cheats::local_player()) cheats::logf_hook("aim: you threw %s", *id ? id : "an unknown item");
+    if (grappling_hook(id)) return launch_original(item, thrower, at, marked, target);
     if (on_launch && thrower && thrower == cheats::local_player()) on_launch(item);
 #if FATRAINER_DEV
     flying = item, flying_since = flying_logged = (double)GetTickCount64();
@@ -503,9 +544,9 @@ inline void launch_hook(uintptr_t item, uintptr_t thrower, const Vec3* at, bool 
     cheats::logf_hook("aim: launch %llx by %llx, me %llx, on %d, control %d, marked %d, targets %zu, at %.1f %.1f %.1f", (unsigned long long)item, (unsigned long long)thrower, (unsigned long long)cheats::local_player(),
                       cheats::is_on("throw_aim"), control_of(item), marked, targets[config::AIM_THROW].size(), at ? at->x : NAN, at ? at->y : NAN, at ? at->z : NAN);
 #endif
-    if (aim_item(item, thrower, marked ? STAR_SPEED : MELEE_THROW_SPEED, turned)) {
+    if (aim_item(item, thrower, marked ? STAR_SPEED : MELEE_THROW_SPEED, turned, used)) {
         cheats::logf_hook("aim: thrown item flies to %.1f %.1f %.1f", turned.x, turned.y, turned.z);
-        chase(item, config::AIM_THROW, marked ? STAR_SPEED : MELEE_THROW_SPEED);
+        chase(item, config::AIM_THROW, marked ? STAR_SPEED : MELEE_THROW_SPEED, used);
         return launch_original(item, thrower, &turned, marked, 0);
     }
     launch_original(item, thrower, at, marked, target);

@@ -1225,6 +1225,8 @@ int main(int argc, char** argv) {
             aim::physics_of = [](uintptr_t) { return (uintptr_t)&part; };
             aim::set_velocity = [](uintptr_t, const cheats::Vec3* v) { speed = *v; };
             aim::velocity_of = [](uintptr_t) -> const cheats::Vec3* { return &speed; };
+            cheats::Vec3 aside{};
+            float ground = 1e9f;
             auto miss = [&](bool homing, bool wall) {
                 const float DT = 1 / 60.0f;
                 cheats::Vec3 feet{3, 0, 18}, run{9, 0, 3};
@@ -1232,7 +1234,7 @@ int main(int argc, char** argv) {
                 config::cfg.aim[config::AIM_SPIT].homing = homing;
                 at = {0, 1.6f, 0}, speed = aim::velocity_toward(at, 15.5f, {0, -cheats::GRAVITY, 0}, t);
                 aim::targets[config::AIM_SPIT] = {t}, aim::seen.clear(), aim::chases.clear();
-                aim::chase(s, config::AIM_SPIT, 15.5f);
+                t.beside = aside, aim::chase(s, config::AIM_SPIT, 15.5f, t);
                 float best = 1e9f;
                 double now = cheats::now_seconds();
                 for (int i = 0; i < 180; i++) {
@@ -1243,12 +1245,21 @@ int main(int argc, char** argv) {
                     if (wall && i == 10) speed = {0, 0, -3};
                     speed.y -= cheats::GRAVITY * DT, at = {at.x + speed.x * DT, at.y + speed.y * DT, at.z + speed.z * DT};
                     best = std::min(best, aim::length({at.x - feet.x, at.y - 1.22f, at.z - feet.z}));
+                    if (at.y < 0.3f && ground > 1e8f) ground = aim::length({at.x - feet.x, 0, at.z - feet.z});
                 }
                 return best;
             };
             CHECK(miss(false, false) > 2 && aim::chases.empty());
             CHECK(miss(true, false) < 0.5f);
             CHECK(miss(true, true) > 2 && aim::chases.empty());
+            aside = {1.3f, 0, 0}, ground = 1e9f;
+            float body = miss(true, false);
+            CHECK(body > 0.8f && ground > 0.8f && ground < 2.5f);
+            aim::Target runs{{0, 1.2f, 10}, {5, 0, 0}, config::AIM_SURVIVORS, 1, 100, &aim::BONES[1]};
+            auto right = aim::beside({0, 1.6f, 0}, runs, 1.2f, false);
+            runs.v.x = -5;
+            auto left = aim::beside({0, 1.6f, 0}, runs, 1.2f, true);
+            CHECK(fabsf(right.x - 1.2f) < 1e-3f && fabsf(left.x + 1.2f) < 1e-3f && right.z < 0 && right.z > -0.5f && aim::lands_beside({{}, {}, 0, 0, 0, nullptr, right}) && !aim::lands_beside(runs));
             std::tie(cheats::get_position, cheats::bone_position, cheats::raytrace, cheats::seen_players, aim::physics_of, aim::set_velocity, aim::velocity_of) = saved;
             aim::targets[config::AIM_SPIT].clear(), aim::chases.clear(), aim::seen.clear(), config::cfg.aim[config::AIM_SPIT].homing = true;
         }
@@ -1433,10 +1444,10 @@ int main(int argc, char** argv) {
         CHECK(pvp::grab_event(1) == pvp::EV_POUNCE && pvp::grab_event(2) == pvp::EV_TACKLE && pvp::grab_event(3) == pvp::EV_POUND && pvp::grab_event(4) == pvp::EV_DFA && pvp::grab_event(5) == pvp::EV_DROPKICK);
         auto kept = config::cfg;
         config::cfg = config::Config();
-        config::cfg.pvp.evade[2] = config::EVADE_DODGE, config::cfg.pvp.kill_delay = 4.5f, config::cfg.aim[1].fov = 35, config::cfg.aim[0].key = VK_RBUTTON, config::cfg.aim[0].silent = false, config::cfg.aim[0].enemies = 5, config::cfg.aim[2].range = 25, config::cfg.throw_key = 71, config::cfg.switch_key = 90, config::cfg.switch_mode = config::SWITCH_KIND, config::cfg.crossbow_delay = 1.5f;
+        config::cfg.pvp.evade[2] = config::EVADE_DODGE, config::cfg.pvp.kill_delay = 4.5f, config::cfg.aim[1].fov = 35, config::cfg.aim[1].beside = 0.25f, config::cfg.aim[0].key = VK_RBUTTON, config::cfg.aim[0].silent = false, config::cfg.aim[0].enemies = 5, config::cfg.aim[2].range = 25, config::cfg.throw_key = 71, config::cfg.switch_key = 90, config::cfg.switch_mode = config::SWITCH_KIND, config::cfg.crossbow_delay = 1.5f;
         config::save("selftest_pvp.ini"), config::cfg = config::Config(), config::load("selftest_pvp.ini");
         CHECK(config::cfg.aim[1].fov == 35 && config::cfg.aim[0].fov == 20 && config::cfg.aim[0].key == VK_RBUTTON && !config::cfg.aim[0].silent && config::cfg.aim[0].enemies == 5);
-        CHECK(config::cfg.aim[1].silent && config::cfg.aim[1].enemies == 1 << config::AIM_SURVIVORS && config::cfg.aim[1].delay == 1);
+        CHECK(config::cfg.aim[1].silent && config::cfg.aim[1].enemies == 1 << config::AIM_SURVIVORS && config::cfg.aim[1].delay == 1 && config::cfg.aim[1].beside == 0.25f && config::cfg.aim[0].beside == 0);
         CHECK(config::cfg.pvp.evade[2] == config::EVADE_DODGE && config::cfg.pvp.kill_delay == 4.5f && config::cfg.pvp.evade[1] == config::EVADE_AIM_UV);
         CHECK(config::cfg.aim[2].range == 25 && config::cfg.throw_key == 71 && config::cfg.switch_key == 90 && config::cfg.switch_mode == config::SWITCH_KIND && config::cfg.crossbow_delay == 1.5f);
         remove("selftest_pvp.ini");
@@ -1554,10 +1565,17 @@ int main(int argc, char** argv) {
                     if (pvp::noticed(7, config::EVADE_TACKLE, seen_first || i > 500, 100 + i * 0.001, false)) return i * 0.001;
                 return 9.0;
             };
-            for (int i = 0; i < 50; i++) {
+            int front = 0, turned = 0, behind = 0;
+            const int TRIES = 2000;
+            for (int i = 0; i < TRIES; i++) {
                 double t = wait(true), late = wait(false);
-                CHECK(t >= 0.199 && t <= 0.352 && late >= 0.7 && late <= 0.853);
+                CHECK((t >= 0.199 && t <= 0.352) || t == 9.0);
+                CHECK((late >= 0.7 && late <= 0.853) || (late >= 0.199 && late <= 0.352) || late == 9.0);
+                front += t < 1, turned += late > 0.6 && late < 1, behind += late < 0.6;
             }
+            CHECK(front > TRIES * 0.80 && front < TRIES * 0.90 && behind > TRIES * 0.08 && behind < TRIES * 0.16 && turned > TRIES * 0.65);
+            pvp::notices.clear(), pvp::notices[{7, config::EVADE_TACKLE}] = {-1, 1, 0.05f}, pvp::notices[{8, config::EVADE_TACKLE}] = {-1, 1, 0.5f};
+            CHECK(pvp::lucky(7, config::EVADE_TACKLE) && !pvp::lucky(8, config::EVADE_TACKLE) && !pvp::lucky(9, config::EVADE_TACKLE));
             pvp::notices.clear();
             CHECK(pvp::noticed(7, config::EVADE_TACKLE, false, 1, true) && pvp::notices.empty());
             float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
@@ -1565,6 +1583,23 @@ int main(int argc, char** argv) {
         }
         CHECK(pvp::reaction(true) == 0 && pvp::reaction(false) >= cheats::REACTION_MIN && pvp::reaction(false) <= cheats::REACTION_MIN + cheats::REACTION_SPREAD);
         config::cfg = kept;
+    }
+    {
+        static const char HOOK[72] = "Special_Hook", STAR[72] = "Throwable_Burningshuriken";
+        alignas(16) static uint8_t item[0x800] = {}, desc[0x80] = {};
+        static int flown = 0, came = 0;
+        static const cheats::Vec3* aimed = nullptr;
+        auto kept_launch = std::exchange(aim::launch_original, [](uintptr_t, uintptr_t, const cheats::Vec3* at, bool, uintptr_t) { flown++, aimed = at; });
+        auto kept_back = std::exchange(aim::on_launch, [](uintptr_t) { came++; });
+        auto kept_root = cheats::local_player_root;
+        *(uintptr_t*)(item + aim::LAUNCHED_DESC) = (uintptr_t)desc, *(uintptr_t*)(desc + game::g.desc_name) = (uintptr_t)HOOK;
+        CHECK(aim::grappling_hook(aim::launched_id((uintptr_t)item)) && aim::grappling_hook("Special_HookChallenge"));
+        cheats::Vec3 ahead{0, 0, 9};
+        aim::launch_hook((uintptr_t)item, 0x1234, &ahead, true, 0);
+        CHECK(flown == 1 && !came && aimed == &ahead);
+        *(uintptr_t*)(desc + game::g.desc_name) = (uintptr_t)STAR;
+        CHECK(!strcmp(aim::launched_id((uintptr_t)item), "Throwable_Burningshuriken") && !aim::grappling_hook(STAR) && !*aim::launched_id((uintptr_t)desc));
+        aim::launch_original = kept_launch, aim::on_launch = kept_back, cheats::local_player_root = kept_root;
     }
     {
         CHECK(game::g.vt_inv_container);
@@ -2395,7 +2430,7 @@ int main(int argc, char** argv) {
         config::cfg.survivor_glow["uv"] = {true, {1.0f, 0.0f, 0.0f}};
         config::cfg.btz_colors["horde_spit"] = {true, {0.0f, 0.5f, 1.0f}};
         config::cfg.crosshair = {true, false, config::CIRCLE, 12, 3, 5, 0.8f, {0.1f, 0.2f, 0.3f}};
-        config::cfg.rope.on = true, config::cfg.rope.style = config::DOT, config::cfg.rope.blocked[1] = 0.25f, config::cfg.health_100 = true;
+        config::cfg.rope.on = true, config::cfg.rope.style = config::DOT, config::cfg.rope.blocked[1] = 0.25f, config::cfg.health_100 = config::cfg.hud_keep = config::cfg.hide_level_number = true;
         config::cfg.texts["btz_pounce_interrupted"] = "Nope, line\none, a=b \\ done";
         config::cfg.texts["HUDMessage_BTZDeath_Killer"] = "Zabi\xc5\x82" "e\xc5\x9b %s";
         CHECK(config::save(path));
@@ -2407,7 +2442,7 @@ int main(int argc, char** argv) {
         CHECK(config::cfg.survivor_glow["uv"].on && config::cfg.survivor_glow["uv"].color[0] == 1.0f);
         CHECK(config::cfg.btz_colors.size() == 1 && config::cfg.btz_colors["horde_spit"].on && config::cfg.btz_colors["horde_spit"].color[1] == 0.5f);
         CHECK(config::color_of("btz.horde_spit") == config::cfg.btz_colors["horde_spit"].color && !config::color_of("btz.missing"));
-        CHECK(config::cfg.rope.on && config::cfg.rope.style == config::DOT && config::cfg.rope.blocked[1] == 0.25f && config::cfg.rope.ready[1] == 1.0f && config::cfg.health_100);
+        CHECK(config::cfg.rope.on && config::cfg.rope.style == config::DOT && config::cfg.rope.blocked[1] == 0.25f && config::cfg.rope.ready[1] == 1.0f && config::cfg.health_100 && config::cfg.hud_keep && config::cfg.hide_level_number);
         CHECK(config::color_of("rope_blocked") == config::cfg.rope.blocked);
         const auto& x = config::cfg.crosshair;
         CHECK(x.on && !x.outline && x.style == config::CIRCLE && x.size == 12 && x.gap == 5 && x.opacity == 0.8f && x.color[2] == 0.3f);
@@ -2564,7 +2599,45 @@ int main(int argc, char** argv) {
         CHECK(radar.opacity == 0);
         visuals::forget_hud();
         CHECK(!visuals::hud_found() && stamina_bar.color[0] == 0.9f && dead_writes == 0 && radar.opacity == 0.7f);
+        {
+            FakeElement weapon{FAKE_VT, "HudPrimaryWeaponIndicator", visuals::UI_NONE}, level{FAKE_VT, "HudLegendXp", visuals::UI_NONE}, number{FAKE_VT, "T_Level", visuals::UI_TEXT}, wheel{FAKE_VT, "HudWeaponSelection", visuals::UI_NONE};
+            FakeElement other{FAKE_VT, "T_Level", visuals::UI_TEXT}, hud{FAKE_VT, "HUD_DI", visuals::UI_NONE};
+            for (auto* e : {&weapon, &level, &number, &wheel, &other}) e->engine = (uintptr_t)e;
+            level.children = {&number}, wheel.children = {&other}, hud.children = {&weapon, &level, &wheel};
+            config::cfg.hud_parts.clear(), config::cfg.hud_tint.on = false;
+            visuals::find_hud((uintptr_t)&hud);
+            fake_set_opacity((uintptr_t)&weapon, 0.2f), fake_set_opacity((uintptr_t)&wheel, 0.2f);
+            CHECK(!visuals::hud_colors_on());
+            config::cfg.hud_keep = config::cfg.hide_level_number = true;
+            CHECK(visuals::hud_colors_on());
+            visuals::apply_hud();
+            CHECK(weapon.opacity == 1 && wheel.opacity == 0.2f && level.opacity == 1 && number.opacity == 0 && other.opacity == 1);
+            fake_set_opacity((uintptr_t)&weapon, 0.4f), fake_set_opacity((uintptr_t)&number, 1);
+            CHECK(weapon.opacity == 1 && number.opacity == 0);
+            config::cfg.hud_parts["weapon"].hidden = true;
+            visuals::apply_hud();
+            CHECK(weapon.opacity == 0);
+            config::cfg.hud_parts.clear(), config::cfg.hud_keep = config::cfg.hide_level_number = false;
+            visuals::apply_hud();
+            CHECK(weapon.opacity == 0.4f && number.opacity == 1 && visuals::forced_engines.empty());
+            visuals::forget_hud();
+        }
         visuals::opacity_original = saved_opacity;
+        {
+            static int shown = -1;
+            static uintptr_t stamina_part[1] = {0x99}, other_part[1] = {0x98};
+            auto kept_fn = std::exchange(visuals::show_part_original, [](uintptr_t, bool show, bool) { shown = show; });
+            auto kept_vt = std::exchange(visuals::vt_stamina, (uintptr_t)0x99);
+            auto asked = [&](uintptr_t part, bool show) { return visuals::show_part_hook(part, show, false), shown; };
+            CHECK(!asked((uintptr_t)stamina_part, false) && asked((uintptr_t)stamina_part, true));
+            config::cfg.hud_keep = true;
+            CHECK(asked((uintptr_t)stamina_part, false) && !asked((uintptr_t)other_part, false));
+            config::cfg.hud_keep = false;
+            visuals::show_part_original = kept_fn, visuals::vt_stamina = kept_vt;
+            auto hits = game::find_code(game::g.base, visuals::SHOW_PART_CODE, 2);
+            CHECK(hits.size() == 1 && hits[0] == game::g.base + 0x113e9b0 && !memcmp((const void*)hits[0], visuals::SHOW_PART_PROLOGUE, sizeof visuals::SHOW_PART_PROLOGUE));
+            CHECK(game::find_vtable(game::g.base, "HudStamina") == game::g.base + 0x15097d0 && game::find_vtable(game::g.base, "MenuSkills"));
+        }
 
         {
             FakeElement idle{FAKE_VT, "G_Default", visuals::UI_NONE}, ready{FAKE_VT, "G_Valid", visuals::UI_NONE}, blocked{FAKE_VT, "G_Invalid", visuals::UI_NONE};
@@ -2995,13 +3068,13 @@ int main(int argc, char** argv) {
         config::cfg.spit_keys[2] = 'G';
         config::cfg.esp.on = true, config::cfg.esp.box = false, config::cfg.esp.max_distance = 450, config::cfg.esp.hunter[1] = 0.5f;
         config::cfg.uv.on = true, config::cfg.uv.glow = 2.5f, config::cfg.uv.color[0] = 0.25f;
-        config::cfg.hidden_configs = {"hunter_rage", "survivor_legit"}, config::cfg.allow_older = true, config::cfg.all_resolutions = true, config::cfg.cheat_engine = true;
+        config::cfg.hidden_configs = {"hunter_rage", "survivor_legit"}, config::cfg.allow_older = config::cfg.obs_spoof = true, config::cfg.all_resolutions = true, config::cfg.cheat_engine = true;
         std::string ini = config::profile_dir() + "_test.ini";
         CHECK(config::save(ini));
         config::cfg = config::Config();
         config::load(ini);
         CHECK(config::cfg.spit_keys[2] == 'G' && config::cfg.spit_keys[0] == 0);
-        CHECK(config::cfg.hidden_configs.size() == 2 && config::cfg.hidden_configs[1] == "survivor_legit" && config::cfg.allow_older);
+        CHECK(config::cfg.hidden_configs.size() == 2 && config::cfg.hidden_configs[1] == "survivor_legit" && config::cfg.allow_older && config::cfg.obs_spoof);
         CHECK(config::cfg.esp.on && !config::cfg.esp.box && config::cfg.esp.max_distance == 450 && config::cfg.esp.hunter[1] == 0.5f);
         CHECK(config::cfg.uv.on && config::cfg.uv.glow == 2.5f && config::cfg.uv.color[0] == 0.25f);
         CHECK(config::cfg.all_resolutions && config::peek(ini, "all_resolutions") == "1");
@@ -3139,6 +3212,19 @@ int main(int argc, char** argv) {
         std::ofstream(png_path("selftest_broken")) << "not a picture";
         load_customs();
         CHECK(!customs.count("selftest_broken"));
+        {
+            const uint8_t GIF[] = {71,73,70,56,57,97,8,0,8,0,240,0,0,255,0,0,0,0,0,33,255,11,78,69,84,83,67,65,80,69,50,46,48,3,1,0,0,0,33,249,4,4,20,0,0,0,44,0,0,0,0,8,0,8,0,0,2,7,132,143,169,203,237,93,0,0,33,249,4,12,5,0,0,0,44,2,0,2,0,4,0,4,0,128,0,255,0,0,0,0,2,4,132,143,9,5,0,33,249,4,8,0,0,0,0,44,4,0,4,0,4,0,4,0,128,0,0,255,0,0,0,2,4,132,143,9,5,0,59};
+            const uint32_t GREEN = 0xff00ff00, BLUE = 0xffff0000;
+            CHECK(keep_custom("selftest_moving", half) && !has_gif("selftest_moving"));
+            std::ofstream(gif_path("selftest_moving"), std::ios::binary).write((const char*)GIF, sizeof GIF);
+            load_customs();
+            auto& f = customs["selftest_moving"].frames;
+            CHECK(f.size() == 3 && f[0].ms == 200 && f[1].ms == 50 && f[2].ms == 100 && f[0].image.w == 8 && customs["selftest_moving"].image.px == f[0].image.px);
+            CHECK(f.size() == 3 && f[0].image.at(3, 3) == RED && f[1].image.at(3, 3) == GREEN && f[1].image.at(0, 0) == RED && f[2].image.at(3, 3) == RED && f[2].image.at(5, 5) == BLUE);
+            CHECK(frame_at(f, 0) == 0 && frame_at(f, 199) == 0 && frame_at(f, 200) == 1 && frame_at(f, 250) == 2 && frame_at(f, 349) == 2 && frame_at(f, 350) == 0 && frame_at({}, 5) == 0);
+            CHECK(forget_custom("selftest_moving") && !has_gif("selftest_moving") && customs["selftest_moving"].frames.empty() && customs["selftest_moving"].image.w == 2);
+            CHECK(forget_custom("selftest_moving") && !customs.count("selftest_moving"));
+        }
         CHECK(forget_custom("selftest_icon") && forget_custom("legend_emblem_99") && forget_custom("selftest_broken") && !customs.count("selftest_icon"));
         RemoveDirectoryA(folder().c_str());
         customs = std::move(kept_customs);
@@ -3169,7 +3255,34 @@ int main(int argc, char** argv) {
         screens[0] = w.alloc(0x20), screens[1] = root;
         auto saved_list = std::exchange(visuals::list_objects, [](visuals::ObjectList* out, const void*) { return *out = {screens, 2, 2}, true; });
         auto saved_class = std::exchange(visuals::screen_class, []() -> const void* { return nullptr; });
-        CHECK(visuals::live_screens().size() == 2 && hud_trees() == std::vector<uintptr_t>{tree});
+        std::vector<uintptr_t> seen;
+        CHECK(visuals::live_screens(seen) && seen.size() == 2 && hud_trees() == std::vector<uintptr_t>{tree});
+        {
+            alignas(16) static uint8_t object_set[2][0x80] = {};
+            static uintptr_t nodes[2][2] = {{(uintptr_t)object_set[0], 0}, {(uintptr_t)object_set[1], 0}};
+            static uintptr_t head = (uintptr_t)&nodes[0][1];
+            nodes[0][1] = (uintptr_t)&nodes[1][1];
+            auto lock_of = [](int i) { return (CRITICAL_SECTION*)(object_set[i] + visuals::OBJECT_SET_LOCK); };
+            for (int i : {0, 1}) InitializeCriticalSection(lock_of(i));
+            visuals::object_sets = &head;
+            auto taken_elsewhere = [&](auto during) {
+                std::atomic<int> step{0};
+                std::thread game([&] {
+                    EnterCriticalSection(lock_of(1)), step = 1;
+                    while (step != 2) Sleep(1);
+                    LeaveCriticalSection(lock_of(1));
+                });
+                while (step != 1) Sleep(1);
+                during(), step = 2, game.join();
+            };
+            taken_elsewhere([&] { CHECK(!visuals::live_screens(seen) && seen.empty()); });
+            bool first_free = false;
+            std::thread([&] { if (TryEnterCriticalSection(lock_of(0))) first_free = true, LeaveCriticalSection(lock_of(0)); }).join();
+            CHECK(first_free);
+            CHECK(visuals::live_screens(seen) && seen.size() == 2);
+            visuals::object_sets = nullptr;
+            for (int i : {0, 1}) DeleteCriticalSection(lock_of(i));
+        }
         auto hud = list_pictures(true), world = list_pictures(false);
         CHECK(hud.size() == 3 && hud[0].name == "health_icon" && world.size() == 1 && world[0].name == "hud_dw.dds");
         Place p;
@@ -3208,6 +3321,16 @@ int main(int argc, char** argv) {
             Image replaced = read_picture(hud[0]), untouched = read_picture(hud[1]);
             w.put<uintptr_t>(render + RENDER_OWN, (uintptr_t)linear);
             CHECK(replaced.at(0, 0) == GREEN && replaced.at(47, 47) == GREEN && untouched.at(5, 5) == HALF);
+            customs["health_icon"] = {Image(96, 96, GREEN), ++last_version, {{Image(96, 96, GREEN), 100}, {Image(96, 96, BLUE), 100}}};
+            keep();
+            auto piece = [&](uint64_t ms) {
+                move_pictures(ms);
+                w.put<uintptr_t>(render + RENDER_OWN, game::rdv<uintptr_t>(render + RENDER_ACTIVE));
+                Image now = read_picture(hud[0]);
+                w.put<uintptr_t>(render + RENDER_OWN, (uintptr_t)linear);
+                return now.at(20, 20);
+            };
+            CHECK(sheets.size() == 1 && piece(50) == GREEN && piece(150) == BLUE && piece(250) == GREEN);
             config::cfg.custom_textures = false;
             keep();
             CHECK(game::rdv<uintptr_t>(render + RENDER_ACTIVE) == (uintptr_t)linear && game::rdv<uintptr_t>(render + RENDER_ACTIVE_COLOR) == (uintptr_t)color && sheets.empty());

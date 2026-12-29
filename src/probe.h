@@ -689,7 +689,8 @@ inline std::string run(const std::string& line) {
         if (*p.s) config::cfg.custom_textures = atoi(p.s) != 0, textures::load_customs();
         LARGE_INTEGER hz, a0, a1;
         QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&a0);
-        auto all = visuals::live_screens();
+        std::vector<uintptr_t> all;
+        if (!visuals::live_screens(all)) return out + "  the game is using its screens, try again\n";
         QueryPerformanceCounter(&a1);
         snprintf(b, sizeof b, "  %zu screens in %.2f ms, hud %llx, %zu trees, %zu pictures, %zu mine, %zu sheets\n", all.size(), (a1.QuadPart - a0.QuadPart) * 1000.0 / hz.QuadPart, (unsigned long long)visuals::hud_root,
                  textures::hud_trees().size(), textures::list_pictures(true).size(), textures::customs.size(), textures::sheets.size()), out += b;

@@ -110,7 +110,8 @@ inline void picture_editor() {
     ImGui::SetNextItemWidth(-1);
     if (ImGui::SliderFloat("##pen_opacity", &opacity, 5, 100, "%.0f%%")) e.opacity = opacity / 100;
     ImGui::Dummy({0, S(2)});
-    ImGui::BeginDisabled(!e.unsaved);
+    bool moving = mine && !textures::customs[key].frames.empty();
+    ImGui::BeginDisabled(!e.unsaved || moving);
     if (ImGui::Button("Save and use")) {
         bool saved = textures::keep_custom(e.picture.name, e.image);
         if (saved) e.unsaved = false, config::cfg.custom_textures = true, save_config();
@@ -132,6 +133,7 @@ inline void picture_editor() {
     ImGui::BeginDisabled(!mine);
     if (button("Remove mine") && textures::forget_custom(e.picture.name)) open_picture(e.picture);
     ImGui::EndDisabled();
+    if (moving) note("Your GIF is in use, so a drawing cannot be saved over it. Remove mine deletes the GIF.");
 }
 
 inline std::string emblem_levels(const std::string& name) {
@@ -157,6 +159,7 @@ inline bool textures_card() {
     begin_card("custom_textures", "CUSTOM TEXTURES");
     ImGui::PushID("custom_textures");
     bool changed = switch_row("Custom textures", "Replaces the game's pictures with your own. Only you see them.", on);
+    changed |= switch_row("Hide the legend level number", "Removes the number next to the legend level picture in the HUD, the player list and the skills menu.", config::cfg.hide_level_number);
     static const char* SOURCES[] = {"HUD and menus", "Game world"};
     segmented("source", SOURCES, 2, source, ImGui::GetContentRegionAvail().x);
     if (source == 0) {
@@ -192,7 +195,7 @@ inline bool textures_card() {
     if (list.empty()) note("The game has not loaded its pictures yet.");
     if (ImGui::Button("Refresh")) listed = -1;
     ImGui::SameLine(0, S(8));
-    if (ImGui::Button("Reload my PNG files")) {
+    if (ImGui::Button("Reload my files")) {
         textures::load_customs(), listed = -1;
         toast(std::to_string(textures::customs.size()) + (textures::customs.size() == 1 ? " picture" : " pictures") + " loaded");
     }
@@ -204,7 +207,8 @@ inline bool textures_card() {
         textures::show(e.shown, e.image);
     }
     if (texture_editor.open) picture_editor();
-    note("Your pictures are PNG files in fatrainer_textures next to the game, named like the game's picture, for example legend_emblem_5.png. Any size works. "
+    note("Your pictures are PNG or GIF files in fatrainer_textures next to the game, named like the game's picture, for example legend_emblem_5.png or legend_emblem_5.gif. Any size works. "
+         "A GIF moves and wins over a PNG of the same name. "
          "legend_emblem pictures also replace their small versions.");
     ImGui::PopID();
     end_card();

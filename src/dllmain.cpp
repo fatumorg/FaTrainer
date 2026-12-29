@@ -335,18 +335,30 @@ static void begin_passive_frame(IDXGISwapChain* sc) {
     io.DeltaTime = 1.0f / 60.0f;
 }
 
-static void render_overlay(IDXGISwapChain* sc) {
-    ImGui::Render();
+static void draw_in_game(IDXGISwapChain* sc, ImDrawData* data) {
     ID3D11Texture2D* bb = nullptr;
     if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb))) {
         ID3D11RenderTargetView* rtv = nullptr;
         if (SUCCEEDED(g_dev->CreateRenderTargetView(bb, nullptr, &rtv))) {
             g_ctx->OMSetRenderTargets(1, &rtv, nullptr);
-            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            ImGui_ImplDX11_RenderDrawData(data);
             rtv->Release();
         }
         bb->Release();
     }
+}
+
+static void render_overlay(IDXGISwapChain* sc, bool apart, ImDrawList* recorded = nullptr) {
+    ImGui::Render();
+    ImDrawData* all = ImGui::GetDrawData();
+    if (!apart) return draw_in_game(sc, all);
+    if (recorded && recorded->VtxBuffer.Size) {
+        ImDrawData seen;
+        seen.Valid = true, seen.DisplaySize = all->DisplaySize, seen.FramebufferScale = all->FramebufferScale;
+        seen.AddDrawList(recorded);
+        draw_in_game(sc, &seen);
+    }
+    obs::draw(g_dev, g_ctx, all, ImGui_ImplDX11_RenderDrawData);
 }
 
 static float update_notice_alpha() {
@@ -365,14 +377,16 @@ static bool trainer_off() { return !g_outdated.empty() && g_build == menu::NOTIC
 
 static HRESULT present_update_notice(IDXGISwapChain* sc, UINT sync, UINT flags) {
     float alpha = update_notice_alpha();
-    if (alpha > 0) {
-        if (!g_ready) init_imgui(sc);
+    if (alpha > 0 && !g_ready) init_imgui(sc);
+    bool apart = g_ready && obs::apart(sc, g_hwnd, config::cfg.obs_spoof);
+    if (apart && alpha <= 0) obs::draw(g_dev, g_ctx, nullptr, nullptr);
+    if (alpha > 0 && (apart || !config::cfg.obs_spoof)) {
         if (g_ready) {
             ImGui_ImplDX11_NewFrame();
             begin_passive_frame(sc);
             ImGui::NewFrame();
             menu::draw_update_notice(g_outdated, alpha, menu::NOTICE_UPDATE);
-            render_overlay(sc);
+            render_overlay(sc, apart);
         }
     }
     return oPresent(sc, sync, flags);
@@ -491,7 +505,16 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     bool wheel = g_ready && (g_wheel_held || menu::g_wheel_sample || menu::g_wheel_shown > 0);
     bool active_list = g_ready && shown <= 0 && config::cfg.active_list && cheats::active_count() > 0;
 #endif
-    if (g_ready && (shown > 0 || esp || aim_circle || notice > 0 || toast_only || crosshair || rope >= 0 || previewing || wheel || active_list)) {
+    bool apart = g_ready && obs::apart(sc, g_hwnd, config::cfg.obs_spoof);
+    if (config::cfg.obs_spoof && !apart) esp = aim_circle = toast_only = wheel = active_list = false, notice = 0;
+    static int obs_state = obs::OFF;
+    if (int now = obs::state; now != obs_state) {
+        const char* names[] = {"off", "starting", "hidden from recordings", "exclusive fullscreen, not hidden", "not supported here, not hidden"};
+        logf("obs spoof: %s", names[now]), obs_state = now;
+    }
+    bool drawing = shown > 0 || esp || aim_circle || notice > 0 || toast_only || crosshair || rope >= 0 || previewing || wheel || active_list;
+    if (apart && !drawing) obs::draw(g_dev, g_ctx, nullptr, nullptr);
+    if (g_ready && drawing) {
         ImGuiIO& io = ImGui::GetIO();
         io.MouseDrawCursor = false;
         ImGui_ImplDX11_NewFrame();
@@ -504,8 +527,13 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
             begin_passive_frame(sc);
         }
         ImGui::NewFrame();
-        if (crosshair) menu::draw_crosshair_overlay(config::cfg.crosshair);
-        if (rope >= 0) menu::draw_crosshair_overlay(menu::rope_look(rope));
+        ImDrawList recorded(ImGui::GetDrawListSharedData());
+        recorded._ResetForNewFrame();
+        recorded.PushTextureID(ImGui::GetIO().Fonts->TexID);
+        recorded.PushClipRectFullScreen();
+        ImDrawList* looks = apart ? &recorded : ImGui::GetBackgroundDrawList();
+        if (crosshair) menu::draw_crosshair_overlay(looks, config::cfg.crosshair);
+        if (rope >= 0) menu::draw_crosshair_overlay(looks, menu::rope_look(rope));
 #if !FATRAINER_VISUALS
         if (esp) menu::draw_esp();
         if (aim_circle) menu::draw_aim_circle(aim_weapon);
@@ -516,7 +544,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
         if (previewing) menu::draw_preview();
         if (toast_only) menu::draw_toast();
         if (notice > 0) menu::draw_update_notice(g_outdated, notice, g_build == menu::NOTICE_UPDATE ? menu::NOTICE_OLDER : g_build.load());
-        render_overlay(sc);
+        render_overlay(sc, apart, &recorded);
     }
     return oPresent(sc, sync, flags);
 }
@@ -761,6 +789,7 @@ static void main_thread() {
     logf("fov hooks: %s", visuals::install_fov_hooks(gamedll) ? "ok" : "not found");
     logf("custom textures: %s", textures::locate((uintptr_t)engine) ? "ready" : "not found");
     logf("health display: %s", visuals::install_health_hook((uintptr_t)gamedll) ? "ok" : "not found");
+    logf("hud keeper: %s", visuals::install_keep_hook((uintptr_t)gamedll) ? "ok" : "not found");
 #if FATRAINER_DEV
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif
@@ -844,6 +873,7 @@ static void main_thread() {
     logf("fov hooks: %s", visuals::install_fov_hooks(gamedll) ? "ok" : "not found");
     logf("custom textures: %s", textures::locate((uintptr_t)engine) ? "ready" : "not found");
     logf("health display: %s", visuals::install_health_hook((uintptr_t)gamedll) ? "ok" : "not found");
+    logf("hud keeper: %s", visuals::install_keep_hook((uintptr_t)gamedll) ? "ok" : "not found");
 #if FATRAINER_DEV
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif
