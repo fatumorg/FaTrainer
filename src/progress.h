@@ -19,12 +19,13 @@ inline const char* GO_CODE = "E8 ? ? ? ? 41 B9 01 00 00 00 C6 44 24 28 01 4C 8B 
 const int GO_CALL = 27, CALL_LENGTH = 5, TRACK_REASON = 57, TRACK_CALL = 67, LEA_LENGTH = 7;
 const size_t TREES = 0x38, TREE_COUNT = 0x40, LEVEL = 0xb0, SYNC = 0xe0, SYNC_STATE = 0x4c;
 const size_t TREE_QUESTS = 0x20, TREE_QUEST_COUNT = 0x28;
-const size_t QUEST_NAME = 0x18, QUEST_STATE = 0x3c, QUEST_PARENT = 0xb0, QUEST_PHASES = 0xe8, QUEST_PHASE_COUNT = 0xf0, PHASE_QUEST = 0x50;
+const size_t QUEST_NAME = 0x18, QUEST_STATE = 0x3c, QUEST_PARENT = 0xb0, QUEST_PHASES = 0xe8, QUEST_PHASE_COUNT = 0xf0, PHASE_QUEST = 0x50, PHASE_OBJECTIVE = 0x80;
 const int SLOT_QUEST_LEVEL = 0x68 / 8, SLOT_PHASE_PLACE = 0x420 / 8, SYNC_IDLE = 1, KEEP_OTHER_QUESTS = 1;
 const uint8_t PHASE_PLACE_PROLOGUE[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x83, 0x79, 0x50, 0x00};
 const uint32_t MOST_TREES = 256, MOST_QUESTS = 10000, MOST_PHASES = 4096, LONGEST_NAME = 96;
 const int DEEPEST = 200;
-const size_t COLLECTED_LIST = 0x40;
+const size_t COLLECTED_LIST = 0x40, COLLECTABLE_ITEM = 0x330;
+const int SLOT_TAKE = 0x460 / 8;
 enum State { NOT_STARTED, ACTIVE, DONE };
 
 inline const char* ENDINGS[] = {"Final_End_03_Rais_Tower", "WL_TheEnd"};
@@ -40,7 +41,7 @@ inline GoFn go_fn = nullptr;
 inline TrackFn track_fn = nullptr;
 inline const char* track_reason = nullptr;
 inline PhasePlaceFn phase_place_original = nullptr;
-inline uintptr_t vt_checkpoint = 0, starting_phase = 0, landing_phase = 0;
+inline uintptr_t vt_checkpoint = 0, vt_challenge = 0, starting_phase = 0, landing_phase = 0, vt_collectable = 0;
 inline bool landed_elsewhere = false;
 
 struct Quest { uintptr_t at = 0, parent = 0; std::string id, title; int state = 0, story = SIDE, depth = 0; };
@@ -73,6 +74,8 @@ inline bool locate(uintptr_t base) {
         track_fn = (TrackFn)game::rip_target(hits[0] + TRACK_CALL, 1, CALL_LENGTH);
     }
     vt_checkpoint = game::find_vtable(base, "CheckpointActionPhase@Quests");
+    vt_challenge = game::find_vtable(base, "TakeChallengePhase@Quests");
+    vt_collectable = game::find_vtable(base, "CollectableObject");
     uintptr_t plain = game::find_vtable(base, "GoToPhase@Quests");
     if (!phase_place_original && vt_checkpoint && plain)
         phase_place_original = (PhasePlaceFn)game::detour(game::rdv<uintptr_t>(plain + SLOT_PHASE_PLACE * 8), PHASE_PLACE_PROLOGUE, sizeof PHASE_PLACE_PROLOGUE, (const void*)&phase_place_hook);
@@ -108,9 +111,9 @@ inline std::string quest_title(const std::string& id) {
     return text;
 }
 
-inline std::vector<Quest> read_quests(uintptr_t manager) {
+inline std::vector<Quest> all_quests(uintptr_t manager) {
     std::vector<Quest> all;
-    std::map<uintptr_t, size_t> at;
+    std::set<uintptr_t> known;
     uintptr_t trees = game::rdv<uintptr_t>(manager + TREES);
     uint32_t tree_count = game::rdv<uint32_t>(manager + TREE_COUNT);
     if (!cheats::vt_quest || !trees || tree_count > MOST_TREES) return all;
@@ -121,13 +124,20 @@ inline std::vector<Quest> read_quests(uintptr_t manager) {
         for (uint32_t i = 0; i < count; i++) {
             Quest q;
             q.at = game::rdv<uintptr_t>(quests + i * 8);
-            if (!q.at || game::rdv<uintptr_t>(q.at) != cheats::vt_quest || at.count(q.at)) continue;
+            if (!q.at || game::rdv<uintptr_t>(q.at) != cheats::vt_quest || !known.insert(q.at).second) continue;
             q.id = quest_id(q.at);
             if (q.id.empty()) continue;
             q.parent = game::rdv<uintptr_t>(q.at + QUEST_PARENT), q.state = game::rdv<int>(q.at + QUEST_STATE);
-            at[q.at] = all.size(), all.push_back(q);
+            all.push_back(q);
         }
     }
+    return all;
+}
+
+inline std::vector<Quest> read_quests(uintptr_t manager) {
+    std::vector<Quest> all = all_quests(manager);
+    std::map<uintptr_t, size_t> at;
+    for (size_t i = 0; i < all.size(); i++) at[all[i].at] = i;
     for (int story = 0; story < STORIES; story++) {
         auto end = std::find_if(all.begin(), all.end(), [&](const Quest& q) { return q.id == ENDINGS[story]; });
         std::vector<size_t> chain;
@@ -232,12 +242,17 @@ inline std::vector<Collected> collected(const std::set<std::string>& have) {
 
 const uint32_t MOST_COLLECTED = 4096;
 
-inline std::set<std::string> collected_ids() {
+inline const char* item_of(uint32_t number) {
     static const auto by_number = [] {
         std::map<uint32_t, const char*> all;
         for (auto& item : ITEMS) all[item.number] = item.id;
         return all;
     }();
+    auto found = by_number.find(number);
+    return found == by_number.end() ? nullptr : found->second;
+}
+
+inline std::set<std::string> collected_ids() {
     std::set<std::string> have;
     if (!cheats::alive(cheats::player)) return have;
     for (uintptr_t inv : game::owned_inventories({cheats::player})) {
@@ -247,7 +262,7 @@ inline std::set<std::string> collected_ids() {
         std::vector<uint64_t> all(list.size);
         if (!game::rd((uintptr_t)list.data, all.data(), all.size() * sizeof(uint64_t))) continue;
         for (uint64_t entry : all)
-            if (auto found = by_number.find((uint32_t)entry); found != by_number.end()) have.insert(found->second);
+            if (auto* id = item_of((uint32_t)entry)) have.insert(id);
     }
     return have;
 }
@@ -259,6 +274,59 @@ inline void refresh() {
     std::lock_guard<std::mutex> l(mx);
     latest = std::move(s);
 }
+
+inline std::vector<uintptr_t> collectables_here() {
+    static cheats::EngineVector found{};
+    const float WHOLE_MAP = 20000;
+    std::vector<uintptr_t> out;
+    cheats::Vec3 me = cheats::player_position();
+    uintptr_t level = cheats::current_level();
+    found.size = 0;
+    if (!vt_collectable || !level || !std::isfinite(me.x) || !cheats::find_in_radius || !cheats::find_in_radius(level, &found, &me, WHOLE_MAP, 0, false, nullptr)) return out;
+    for (uint32_t i = 0; i < found.size && found.data; i++) {
+        uintptr_t vt = game::rdv<uintptr_t>(found.data[i]), locator = vt ? game::rdv<uintptr_t>(vt - 8) : 0;
+        uintptr_t whole = locator ? found.data[i] - game::rdv<uint32_t>(locator + 4) : 0;
+        if (whole && game::rdv<uintptr_t>(whole) == vt_collectable) out.push_back(whole);
+    }
+    return out;
+}
+
+inline bool take(uintptr_t object) {
+    auto fn = (bool(__fastcall*)(uintptr_t, uintptr_t, uintptr_t*))cheats::slot(object, SLOT_TAKE);
+    uintptr_t by[4] = {cheats::player};
+    return cheats::in_game_module((uintptr_t)fn) && fn(object, 0, by);
+}
+
+inline std::atomic<bool> collecting{false};
+inline int collected_now = 0;
+
+inline void collect_next() {
+    std::lock_guard<std::mutex> l(game::mx);
+    if (!collecting || !cheats::alive(cheats::player)) return void(collecting = false);
+    auto have = collected_ids();
+    static std::set<uintptr_t> tried;
+    if (!collected_now) tried.clear();
+    for (uintptr_t object : collectables_here()) {
+        const char* id = item_of(game::rdv<uint32_t>(object + COLLECTABLE_ITEM));
+        if (!id || have.count(id) || !tried.insert(object).second) continue;
+        bool took = take(object);
+        cheats::logf_hook("collect: %s %s", id, took ? "taken" : "refused");
+        if (took) return void(collected_now++);
+    }
+    collecting = false;
+    toast(collected_now ? "Collected " + std::to_string(collected_now) : "Nothing left to collect on this map");
+    refresh();
+}
+
+inline void auto_collect() {
+    const DWORD EVERY_MS = 100;
+    static DWORD last = 0;
+    if (!collecting || GetTickCount() - last < EVERY_MS) return;
+    last = GetTickCount();
+    on_game_thread(collect_next);
+}
+
+inline void collect_all() { collected_now = 0, collecting = true; }
 
 inline const ItemPlace* nearest_place(const std::string& id, const std::string& level, cheats::Vec3 me) {
     const ItemPlace* best = nullptr;
@@ -325,6 +393,22 @@ inline std::vector<uintptr_t> phases_of(uintptr_t quest) {
     return all;
 }
 
+inline uintptr_t opening_phase(uintptr_t quest, const std::vector<Quest>& quests) {
+    auto listed = [](uintptr_t q) {
+        for (uintptr_t phase : phases_of(q))
+            if (game::rdv<uintptr_t>(phase + PHASE_OBJECTIVE)) return phase;
+        return (uintptr_t)0;
+    };
+    if (uintptr_t own = listed(quest)) return own;
+    auto phases = phases_of(quest);
+    for (uintptr_t phase : phases)
+        if (vt_challenge && game::rdv<uintptr_t>(phase) == vt_challenge) return phase;
+    for (auto& q : quests)
+        if (q.parent == quest)
+            if (uintptr_t next = listed(q.at)) return next;
+    return phases.empty() ? 0 : phases[0];
+}
+
 inline int quest_level(uintptr_t quest) {
     auto level = (int(__fastcall*)(uintptr_t))cheats::slot(quest, SLOT_QUEST_LEVEL);
     return cheats::in_game_module((uintptr_t)level) ? level(quest) : -1;
@@ -353,6 +437,12 @@ template <class LevelOf> uintptr_t landing_for(uintptr_t quest, const std::vecto
     return 0;
 }
 
+inline const ItemPlace* challenge_start(const std::string& id) {
+    for (auto& p : CHALLENGE_STARTS)
+        if (id == p.id) return &p;
+    return nullptr;
+}
+
 struct Arrival { std::string id; int level = 0; DWORD since = 0, checked = 0; bool left = false, tracked = false; };
 inline Arrival arrival;
 const DWORD ARRIVAL_CHECK_MS = 1000, ARRIVAL_SETTLE_MS = 5000, ARRIVAL_GIVE_UP_MS = 180000, MARKER_WAIT_MS = 60000;
@@ -368,8 +458,14 @@ inline void follow_arrival(DWORD now) {
     if (!there) return void(arrival.left = true);
     if (!arrival.left && now - arrival.since < ARRIVAL_SETTLE_MS) return;
     if (!arrival.tracked) {
-        auto quests = read_quests(manager);
+        auto quests = all_quests(manager);
         auto q = std::find_if(quests.begin(), quests.end(), [](const Quest& o) { return o.id == arrival.id; });
+        if (auto* start = challenge_start(arrival.id); start && q != quests.end() && q->state == ACTIVE) {
+            cheats::Vec3 at{start->x, start->y, start->z};
+            teleport::land(at, true), cheats::teleport(at);
+            cheats::logf_hook("missions: at the start of %s", arrival.id.c_str());
+            return void(arrival = {});
+        }
         uintptr_t game_di = game::rdv<uintptr_t>(cheats::profile_root), goals = game_di ? game::rdv<uintptr_t>(game_di + teleport::GOAL_MANAGER) : 0;
         if (q == quests.end() || q->state != ACTIVE || !goals) return;
         track_fn(goals, q->at, track_reason);
@@ -390,17 +486,17 @@ inline std::string go_to_mission(const std::string& id) {
     uintptr_t manager = manager_fn(), sync = game::rdv<uintptr_t>(manager + SYNC);
     auto quests = read_quests(manager);
     auto q = std::find_if(quests.begin(), quests.end(), [&](const Quest& o) { return o.id == id; });
-    auto phases = q == quests.end() ? std::vector<uintptr_t>() : phases_of(q->at);
-    if (phases.empty() || !sync) return "This mission cannot be started";
+    uintptr_t opening = q == quests.end() ? 0 : opening_phase(q->at, all_quests(manager)), started = opening ? game::rdv<uintptr_t>(opening + PHASE_QUEST) : 0;
+    if (!started || !sync) return "This mission cannot be started";
     if (game::rdv<int>(sync + SYNC_STATE) != SYNC_IDLE) return "The game is busy with another mission, try again";
-    uintptr_t landing = landing_for(q->at, quests, quest_level);
-    int level = quest_level(q->at);
+    uintptr_t landing = landing_for(started, quests, quest_level);
+    int level = quest_level(started);
     if (!landing && level != game::rdv<int>(manager + LEVEL)) return "Travel to the map of this mission first";
     if (!back_up_saves()) return "Your save could not be backed up, nothing was changed";
-    starting_phase = phases[0], landing_phase = landing, landed_elsewhere = false;
-    if (!go_fn(manager, 0, phases[0], KEEP_OTHER_QUESTS, true, true)) return "The game refused to start this mission";
-    arrival = {id, level, GetTickCount()};
-    cheats::logf_hook("missions: going to %s, state %d, map %d from %d, landing %s", id.c_str(), q->state, level, game::rdv<int>(manager + LEVEL),
+    starting_phase = opening, landing_phase = landing, landed_elsewhere = false;
+    if (!go_fn(manager, 0, opening, KEEP_OTHER_QUESTS, true, true)) return "The game refused to start this mission";
+    arrival = {quest_id(started), level, GetTickCount()};
+    cheats::logf_hook("missions: going to %s through %s of %s, state %d, map %d from %d, landing %s", id.c_str(), game::class_name(opening).c_str(), arrival.id.c_str(), q->state, level, game::rdv<int>(manager + LEVEL),
         landing ? quest_id(game::rdv<uintptr_t>(landing + PHASE_QUEST)).c_str() : "none");
     return "Going to " + q->title;
 }

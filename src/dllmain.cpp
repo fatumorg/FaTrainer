@@ -20,6 +20,7 @@
 #include "net_win.h"
 #include "pvp.h"
 #include "aim.h"
+#include "loadout.h"
 #include "dlc.h"
 #include "../installer/logic.h"
 #if !FATRAINER_VISUALS
@@ -228,15 +229,13 @@ static void keep_window_hooked() {
 }
 
 #if !FATRAINER_VISUALS
-static const BYTE SPIT_GAME_KEYS[config::SPIT_KEYS] = {DIK_1, DIK_2, DIK_3, DIK_4};
 
 static void poll_spit_keys() {
     static bool held[config::SPIT_KEYS] = {};
-    const DWORD SPIT_PRESS_MS = 120;
     for (int i = 0; i < config::SPIT_KEYS; i++) {
         int vk = config::cfg.spit_keys[i];
         bool down = vk && (GetAsyncKeyState(vk) & 0x8000);
-        if (down && !held[i] && !g_open) input::press(SPIT_GAME_KEYS[i], SPIT_PRESS_MS);
+        if (down && !held[i] && !g_open) input::press(aim::SPIT_DIK[i], aim::SPIT_MS);
         held[i] = down;
     }
 }
@@ -451,7 +450,9 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     }
     if (g_ready && (esp || cheats::players_wanted())) cheats::track_players();
     if (g_ready && !g_open) pvp::auto_evade();
-    if (g_ready && (cheats::is_on("silent_aim") || cheats::is_on("spit_aim"))) aim::track();
+    if (g_ready && aim::wanted()) aim::track(!g_open);
+    if (g_ready) loadout::track(!g_open);
+    if (g_ready) progress::auto_collect();
     if (g_ready) pvp::auto_kill();
     if (g_ready) lobby::apply_pvp();
     if (g_ready) pvp::forget_dodged(cheats::local_object(), cheats::now_seconds());
@@ -480,12 +481,14 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     bool crosshair = g_ready && config::cfg.crosshair.on && visuals::game_crosshair_shown();
     int rope = g_ready && config::cfg.rope.on ? visuals::rope_state() : visuals::ROPE_HIDDEN;
 #if FATRAINER_VISUALS
-    bool wheel = false, active_list = false;
+    bool wheel = false, active_list = false, aim_circle = false;
 #else
+    int aim_weapon = g_ready ? aim::circle_weapon() : -1;
+    bool aim_circle = aim_weapon >= 0 && config::cfg.aim[aim_weapon].show_fov;
     bool wheel = g_ready && (g_wheel_held || menu::g_wheel_sample || menu::g_wheel_shown > 0);
     bool active_list = g_ready && shown <= 0 && config::cfg.active_list && cheats::active_count() > 0;
 #endif
-    if (g_ready && (shown > 0 || esp || notice > 0 || toast_only || crosshair || rope >= 0 || previewing || wheel || active_list)) {
+    if (g_ready && (shown > 0 || esp || aim_circle || notice > 0 || toast_only || crosshair || rope >= 0 || previewing || wheel || active_list)) {
         ImGuiIO& io = ImGui::GetIO();
         io.MouseDrawCursor = false;
         ImGui_ImplDX11_NewFrame();
@@ -502,6 +505,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
         if (rope >= 0) menu::draw_crosshair_overlay(menu::rope_look(rope));
 #if !FATRAINER_VISUALS
         if (esp) menu::draw_esp();
+        if (aim_circle) menu::draw_aim_circle(aim_weapon);
         if (active_list) menu::draw_active_list();
         if (wheel) menu::draw_wheel(g_wheel_held || menu::g_wheel_sample);
 #endif
@@ -813,6 +817,7 @@ static void main_thread() {
     lobby::locate((uintptr_t)gamedll);
     bool spikes_hooked = pvp::install();
     logf("aim hooks: %s", aim::install((uintptr_t)gamedll) ? "ok" : "not found");
+    logf("weapon slots: %s", loadout::install((uintptr_t)gamedll) ? "ok" : "not found");
     logf("missions: %s", progress::locate((uintptr_t)gamedll) ? "ok" : "not found");
     auto hook_state = [](bool hooked, uintptr_t fn) { return hooked ? "hooked" : fn ? "unexpected code" : "not found"; };
     logf("pvp hooks: %s (spike start %s, spike search %s, slow motion %s, grabs %s, knock-backs %s)", spikes_hooked ? "ok" : "incomplete",

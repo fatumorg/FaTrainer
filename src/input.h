@@ -57,6 +57,15 @@ inline void click(BYTE button, DWORD ms) {
     if (button < 8) inject(DIMOFS_BUTTON0 + button, true, ms);
 }
 
+inline void press_vk(int vk, DWORD ms) {
+    const std::pair<int, BYTE> BUTTONS[] = {{VK_LBUTTON, 0}, {VK_RBUTTON, 1}, {VK_MBUTTON, 2}, {VK_XBUTTON1, 3}, {VK_XBUTTON2, 4}};
+    for (auto [button, index] : BUTTONS)
+        if (vk == button) return click(index, ms);
+    UINT code = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    bool extended = (vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE || vk == VK_RCONTROL || vk == VK_RMENU;
+    if (code) press((BYTE)(code | (extended ? 0x80 : 0)), ms);
+}
+
 inline void add_injected_state(BYTE* state, DWORD size = 256, bool mouse = false) {
     std::lock_guard<std::mutex> l(inject_mx);
     DWORD now = GetTickCount();

@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0 b34
+
+Lobby Update
+
+- New: Aimbot page. Firearms, spits and throwing each have their own settings: aim key, Classic aim or Silent aim, aim FOV with a circle, smooth, distance, hitboxes, enemies in PvP and PvE, which target comes first, and auto shoot.
+- New: Throw aimbot for grenades, molotovs, throwing stars, knives and axes, and for melee weapons you throw.
+- New: a key that switches your weapon: to the last one, to the next slot, or to the next one of the same kind. It is on the Combat page.
+- New: Auto-switch crossbows. After each shot it swaps your crossbow for another one from your slots or backpack, a loaded one first.
+- New: collect every missing collectable of the map you are on with one button on the Progress page.
+- New: the legend level pictures in Custom textures show which levels they are for.
+- Fixed: Go on the Progress page took you to a mission without adding it to your missions. Challenges now start as well.
+- Fixed: Auto UV flare always pressed the middle mouse button. Set the button you throw with under Throw key in the game on the Aimbot page.
+- Fixed: classic aim and Evade pounces turned your view away from the target instead of toward it.
+- This is a beta build. The aimbots were checked in a running game on zombies, bandits and the hunter tutorial's survivors, not on other players. Missions, collecting and crossbow switching were checked in a running game too, the switch key without pressing a real key. Not checked: throwing knives, throwing axes and flares.
+
 ## 3.0 b33
 
 Lobby Update

@@ -227,6 +227,40 @@ def stock(dw):
     print(f"stock.h: {len(STOCK_NAMES)} values from {pak}")
 
 
+def challenge_starts(dw):
+    quest = re.compile(rb'<Quest\s[^>]*?name="([^"]+)".*?</Quest>', re.S)
+    start = re.compile(rb'type="take challenge".*?<DebugPlayerPosition.*?name="([^"]+)"', re.S)
+    matrix, farthest = b"\xdf\x00\x30\x00\x00\x00", 600
+    wanted, maps = {}, {}
+    for pak in sorted(glob.glob(os.path.join(dw, "Data*.pak")) + glob.glob(dw + "_DLC*/Data*.pak")):
+        try:
+            z = zipfile.ZipFile(pak)
+        except zipfile.BadZipFile:
+            continue
+        with z:
+            for n in z.namelist():
+                if re.fullmatch(r"data/quests/.*_quest\.xml", n):
+                    b = z.read(n)
+                    level = re.search(rb'level="([^"]+)"', b)
+                    for q in quest.finditer(b):
+                        at = start.search(q[0])
+                        if level and at:
+                            wanted[q[1].decode()] = (level[1].decode(), at[1])
+                level = re.fullmatch(r"data/maps/([^/]+)/\1\.exp", n)
+                if level:
+                    maps[level[1]] = z.read(n)
+    found = []
+    for name, (level, spawn) in sorted(wanted.items()):
+        b = maps.get(level, b"")
+        named = b.find(struct.pack("<H", len(spawn)) + spawn)
+        at = b.rfind(matrix, max(0, named - farthest), named) if named >= 0 else -1
+        if at < 0:
+            continue
+        row = struct.unpack_from("<12f", b, at + len(matrix))
+        found.append((name, level, *(round(row[i], 2) for i in (3, 7, 11))))
+    return found
+
+
 def places(dw, ids):
     name = re.compile(rb"m_EditorItemName.{3,12}?([A-Za-z0-9_]*(?:Collectable|Craftplan)_[A-Za-z0-9_]+)", re.S)
     matrix, farthest = b"\xdf\x00\x30\x00\x00\x00", 600
@@ -268,6 +302,7 @@ def main():
         vals = ", ".join(c_float(st.get(k)) for k in STATS)
         rows.append(f"  {{{c_str(i)}, {c_str(names.get(i, ''))}, {{{vals}}}, {'true' if st.get('melee') else 'false'}, {numbers[i]}}}")
     spots = places(dw, set(ids))
+    starts = challenge_starts(dw)
     enum = ", ".join(f"ST_{k}" for k in STATS)
     labels = ", ".join(c_str(k) for k in STATS)
     with open(os.path.join(HERE, "src/items.h"), "w") as f:
@@ -279,9 +314,11 @@ def main():
                 f"static const int ITEM_COUNT = {len(ids)};\n"
                 "struct ItemPlace { const char* id; const char* level; float x, y, z; };\n"
                 "static const ItemPlace PLACES[] = {\n"
-                + ",\n".join(f"  {{{c_str(i)}, {c_str(level)}, {c_float(x)}, {c_float(y)}, {c_float(z)}}}" for i, level, x, y, z in spots) + "\n};\n")
+                + ",\n".join(f"  {{{c_str(i)}, {c_str(level)}, {c_float(x)}, {c_float(y)}, {c_float(z)}}}" for i, level, x, y, z in spots) + "\n};\n"
+                "static const ItemPlace CHALLENGE_STARTS[] = {\n"
+                + ",\n".join(f"  {{{c_str(i)}, {c_str(level)}, {c_float(x)}, {c_float(y)}, {c_float(z)}}}" for i, level, x, y, z in starts) + "\n};\n")
     have = sum(1 for i in ids if any(k in STATS for k in stats.get(i, {})))
-    print(f"items.h: {len(ids)} items, {sum(1 for i in ids if names.get(i))} named, {have} with stats, {len(spots)} collectable places")
+    print(f"items.h: {len(ids)} items, {sum(1 for i in ids if names.get(i))} named, {have} with stats, {len(spots)} collectable places, {len(starts)} challenge starts")
     write_skills(*skills(dw, read_texts(all_texts, every=True)))
 
 

@@ -131,7 +131,7 @@ inline std::vector<ChangelogEntry> finals_only(const std::vector<ChangelogEntry>
     return out;
 }
 
-struct Release { std::string tag, version; };
+struct Release { std::string tag, version; bool visuals = false; };
 
 inline std::vector<Release> installable_releases(const std::string& json) {
     const std::string TAG = "\"tag_name\"";
@@ -144,13 +144,14 @@ inline std::vector<Release> installable_releases(const std::string& json) {
         std::string tag = close == std::string::npos ? "" : json.substr(open + 1, close - open - 1);
         std::string rest = json.substr(at, next == std::string::npos ? std::string::npos : next - at);
         bool installable = rest.find("/version.txt\"") != std::string::npos && rest.find("/xinput1_3.dll\"") != std::string::npos;
+        bool visuals = rest.find("/xinput1_3-visuals.dll\"") != std::string::npos && rest.find("/version-visuals.txt\"") != std::string::npos;
         if (installable && tag.size() > 1 && tag[0] == 'v') {
             std::string version = tag.substr(1);
             for (char& c : version)
                 if (c == '-') c = ' ';
             auto same = std::find_if(out.begin(), out.end(), [&](const Release& r) { return same_version(r.version, version); });
-            if (same == out.end()) out.push_back({tag, version});
-            else if (newer_version(version, same->version)) *same = {tag, version};
+            if (same == out.end()) out.push_back({tag, version, visuals});
+            else if (newer_version(version, same->version)) *same = {tag, version, visuals};
         }
         at = next;
     }

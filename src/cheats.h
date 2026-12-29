@@ -100,15 +100,17 @@ inline Cheat CHEATS[] = {
     {"evade_pounce", "Evade pounces", "Turns to the hunter and switches your UV light on as the hunter pounces (presses T, the flashlight key), or with Lock it never lands.", {}, {}},
     {"evade_pound", "Evade ground pounds", "Dodges the ground pound, or with Lock it never hits you.", {}, {}},
     {"evade_spit", "Evade spits", "Dodges spit that would hit you, or with Lock it never does.", {}, {}},
-    {"auto_flare", "Auto UV flare", "Drops a UV flare at your feet when a UV Suppressor turns your UV light off. Presses the middle mouse button, the game's throw key.",
+    {"auto_flare", "Auto UV flare", "Drops a UV flare at your feet when a UV Suppressor turns your UV light off. Presses the throw key set on the Aimbot page.",
      {}, {}},
     {"unspikeable", "Unspikeable", "Kicks, tackles and ground pounds cannot kill you on spikes. The other players still see you stuck on the spikes until you die.", {}, {}},
     {"auto_kill", "Auto-Kill loop", "Kills your target again every time it respawns.", {}, {}},
     {"undropkickable", "Undropkickable", "Survivors' dropkicks do not hit you.", {}, {}},
     {"no_dfa", "No death from above", "Survivors cannot kill you from above.", {}, {}},
     {"unevadeable", "Unevadeable tackles", "A survivor who dodges your tackle is tackled again at once.", {}, {}},
-    {"silent_aim", "Silent aim", "Your arrows, bolts and bullets fly to the Night Hunter without moving your view. Walls still stop them.", {}, {}},
-    {"spit_aim", "Spit aimbot", "Your spit flies to the survivor nearest to where you aim. Walls still stop it.", {}, {}},
+    {"silent_aim", "Firearm aimbot", "Aims your guns, bows and crossbows at the enemies picked on the Aimbot page.", {}, {}},
+    {"spit_aim", "Spit aimbot", "Aims your Night Hunter spits at survivors.", {}, {}},
+    {"throw_aim", "Throw aimbot", "Aims the weapons, grenades, stars and other items you throw at the enemies picked on the Aimbot page.", {}, {}},
+    {"crossbow_swap", "Auto-switch crossbows", "After each shot it swaps your crossbow for another one from your slots or backpack, a loaded one first.", {}, {}},
     {"anti_afk", "Anti-AFK", "Be The Zombie matches you host no longer end with Humans were inactive, however long the humans idle.", {}, {}},
     {"nests_loop", "Auto-Destroy Nests loop", "Keeps destroying the Night Hunter's nests, one every half second, until none is left.", {}, {}},
     {"one_hit_hunter", "One hit kill on the Night Hunter", "The Night Hunter drops to 1 health in your game, so your next hit kills him. Does not work in a real match.",
@@ -667,7 +669,7 @@ inline std::atomic<bool> kill_tracking{false};
 
 inline bool players_wanted() {
     return config::cfg.esp.on || is_on("one_hit_hunter") || human_targeting_set() || is_on("evade_tackle") || is_on("evade_pounce") || is_on("evade_pound") ||
-           is_on("auto_kill") || is_on("silent_aim") || is_on("spit_aim") || kill_tracking;
+           is_on("auto_kill") || is_on("silent_aim") || is_on("spit_aim") || is_on("throw_aim") || kill_tracking;
 }
 
 inline bool human_targeting_widened() { return side != SIDE_HUNTER && human_targeting_set(); }
@@ -919,7 +921,6 @@ inline bool flare_throw_running(uintptr_t p, uintptr_t thrower) {
 }
 
 const size_t LIGHT_DISABLE_MODULE = 0x1388, LIGHT_DISABLE_LEFT = 0x14;
-const BYTE USE_EQUIPMENT_BUTTON = 2;
 const DWORD FLARE_CLICK_MS = 150;
 const double FLARE_FIRST_PRESS = 0.12, FLARE_RETRY = 0.6;
 const int FLARE_TRIES = 3;
@@ -1962,6 +1963,7 @@ using RaytraceFn = uint8_t (*)(uintptr_t, uint8_t, void*, const Vec3*, Vec3*, ui
 using TerrainHeightFn = float (*)(uintptr_t, float, float);
 inline FieldVec3Fn field_vec3 = nullptr;
 inline RaytraceFn raytrace = nullptr;
+inline Vec3*(__fastcall* bone_position)(uintptr_t model, Vec3* out, uint8_t bone) = nullptr;
 inline TerrainHeightFn terrain_height = nullptr;
 const char FIELD_VEC3_EXPORT[] = "?GetFieldVec3@CRTTIObject@@QEBAPEBVCRTTIFieldVec3@@PEBDAEAVvec3@@@Z";
 const char RAYTRACE_EXPORT[] = "?Raytrace@IGSObject@@QEAAEEPEAUSCollision@@AEBVvec3@@AEAV3@GPEAVIControlObject@@IIH@Z";
@@ -1997,6 +1999,7 @@ inline void locate_engine(HMODULE engine) {
     float_field_editor = (uintptr_t)GetProcAddress(engine, "?GetFieldFloatEditor@CRTTIObject@@UEBAPEBVCRTTIFieldFloat@@PEBDAEAM@Z");
     field_vec3 = (FieldVec3Fn)GetProcAddress(engine, FIELD_VEC3_EXPORT);
     raytrace = (RaytraceFn)GetProcAddress(engine, RAYTRACE_EXPORT);
+    bone_position = (decltype(bone_position))GetProcAddress(engine, "?GetBoneJointPos@IModelObject@@QEBA?AVvec3@@E@Z");
     terrain_height = (TerrainHeightFn)GetProcAddress(engine, TERRAIN_HEIGHT_EXPORT);
 }
 
@@ -2867,7 +2870,7 @@ inline void auto_flare() {
     if (!flare_due(flare_reply, light_disabled(p), throw_busy(thrower), now)) return;
     if (!std::isfinite(flare_pitch_before)) flare_pitch_before = view_pitch();
     flare_look_until = now + FLARE_LOOK_SECONDS;
-    input::click(USE_EQUIPMENT_BUTTON, FLARE_CLICK_MS);
+    input::press_vk(config::cfg.throw_key, FLARE_CLICK_MS);
     logf_hook("flare: UV light off, dropping a flare (try %d)", flare_reply.tries);
 }
 

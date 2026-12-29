@@ -12,6 +12,7 @@
 #include "lobby.h"
 #include "progress.h"
 #include "pvp.h"
+#include "aim.h"
 #include "teleport.h"
 #endif
 
@@ -1284,6 +1285,8 @@ inline void kill_all_button() {
     pin_menu("kill_nearby");
 }
 
+inline void switching_card();
+
 inline void combat_page() {
     begin_card("enemies", "ENEMIES");
     cheat_switch("one_hit");
@@ -1297,6 +1300,7 @@ inline void combat_page() {
     cheat_switch("last_wish");
     cheat_switch("supplies");
     end_card();
+    switching_card();
     begin_card("weapons", "WEAPONS");
     cheat_switch("durability");
     cheat_switch("item_dupe");
@@ -1705,6 +1709,10 @@ inline void draw_esp() {
 #endif
 
 inline std::string key_name(int vk) {
+    if (vk == VK_RBUTTON) return "Right mouse";
+    if (vk == VK_MBUTTON) return "Middle mouse";
+    if (vk == VK_XBUTTON1) return "Mouse 4";
+    if (vk == VK_XBUTTON2) return "Mouse 5";
     LONG code = MapVirtualKeyA(vk, MAPVK_VK_TO_VSC) << 16;
     if ((vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE) code |= 1 << 24;
     char b[64] = "";
@@ -1712,9 +1720,9 @@ inline std::string key_name(int vk) {
     return b;
 }
 
-inline bool pressed_key(int& vk) {
-    for (int k = 8; k < 255; k++) {
-        if (k == VK_LBUTTON || k == VK_RBUTTON || k == VK_MBUTTON || k == VK_XBUTTON1 || k == VK_XBUTTON2) continue;
+inline bool pressed_key(int& vk, bool mouse = false) {
+    for (int k = mouse ? VK_RBUTTON : VK_BACK; k < 255; k++) {
+        if (k == VK_CANCEL || k == VK_XBUTTON2 + 1) continue;
         if (k == VK_SHIFT || k == VK_CONTROL || k == VK_MENU) continue;
         if (GetAsyncKeyState(k) & 0x8000) {
             vk = k;
@@ -1737,13 +1745,13 @@ inline void take_key_from_others(int vk, const std::string& keeper) {
         if (spit == vk && keeper.rfind("spit", 0) != 0) spit = 0;
 }
 
-inline bool key_button(const char* id, int& vk) {
+inline bool key_button(const char* id, int& vk, bool mouse = false) {
     static bool waiting_release = false;
     ImGuiID me = ImGui::GetID(id);
     bool changed = false;
     if (g_capturing_key == me) {
         int k = 0;
-        bool any = pressed_key(k);
+        bool any = pressed_key(k, mouse);
         if (waiting_release) waiting_release = any;
         else if (any) {
             bool reserved = k == VK_ESCAPE || k == config::cfg.menu_key || k == VK_F8;
@@ -2725,6 +2733,7 @@ inline void settings_page();
 inline bool has_tools() { return game::find_inventory(game::K_TOOLS) != nullptr; }
 #if !FATRAINER_VISUALS
 #include "page_pvp.h"
+#include "page_aim.h"
 #include "page_lobby.h"
 #endif
 #include "page_configs.h"
@@ -2735,14 +2744,15 @@ inline const Page PAGES[] = {
 #else
     {"player", "Player", "Health, stamina, gear and movement", player_page, always, "CHEATS",
      {"god", "stamina", "damage_taken", "hook", "uv", "uv_slow", "lockpick", "no_fall", "speed", "jump"}},
-    {"combat", "Combat", "Enemies, ammo, supplies and weapons", combat_page, always, "CHEATS", {"one_hit", "ammo", "no_reload", "last_wish", "supplies", "durability", "item_dupe", "melee_speed", "flare_speed"}},
+    {"combat", "Combat", "Enemies, ammo, supplies and weapons", combat_page, always, "CHEATS", {"one_hit", "ammo", "no_reload", "last_wish", "supplies", "crossbow_swap", "durability", "item_dupe", "melee_speed", "flare_speed"}},
     {"skills", "Skills", "Experience and skill tree levels", skills_page, always, "CHEATS", {"xp"}},
     {"teleport", "Teleport", "Map marker, objective and saved positions", teleport_page, always, "CHEATS", {}},
     {"lobby", "Lobby", "Players in your match, their FaTrainer and anything odd", lobby_page, always, "CHEATS", {}},
+    {"aim", "Aimbot", "Aiming for firearms, Night Hunter spits and thrown items", aim_page, always, "CHEATS", {"silent_aim", "spit_aim", "throw_aim"}},
     {"survivor", "Survivor", "Your attacks, defenses and auto cheats as a survivor", survivor_page, always, "BE THE ZOMBIE",
-     {"evade_tackle", "evade_pounce", "evade_pound", "evade_spit", "auto_flare", "silent_aim", "one_hit_hunter", "h_dfa", "h_dfa_pull", "h_dfa_height", "h_dropkick", "h_dropkick_angle", "h_dropkick_height", "h_kicks", "h_melee", "h_recharge", "unspikeable", "spike_range", "spike_angle", "nests_loop", "anti_afk", "auto_kill"}},
+     {"evade_tackle", "evade_pounce", "evade_pound", "evade_spit", "auto_flare", "one_hit_hunter", "h_dfa", "h_dfa_pull", "h_dfa_height", "h_dropkick", "h_dropkick_angle", "h_dropkick_height", "h_kicks", "h_melee", "h_recharge", "unspikeable", "spike_range", "spike_angle", "nests_loop", "anti_afk", "auto_kill"}},
     {"zombie", "Night Hunter", "Your abilities, attack reach and spit keys as the Night Hunter", zombie_page, always, "BE THE ZOMBIE",
-     {"z_energy", "z_uv", "z_cooldowns", "z_spits", "spit_aim", "z_pound_hits", "unevadeable", "z_camo", "z_pounce", "z_pound", "z_tackle", "z_claws", "z_spit", "undropkickable", "no_dfa", "unspikeable", "spike_range", "spike_angle", "anti_afk", "auto_kill"}},
+     {"z_energy", "z_uv", "z_cooldowns", "z_spits", "z_pound_hits", "unevadeable", "z_camo", "z_pounce", "z_pound", "z_tackle", "z_claws", "z_spit", "undropkickable", "no_dfa", "unspikeable", "spike_range", "spike_angle", "anti_afk", "auto_kill"}},
     {"progress", "Progress", "What is left for 100%, and going to missions and collectables", progress_page, always, "CHEATS", {}},
     {"dlc", "DLC Modes", "Harran Prison and The Bozak Horde", dlc_page, always, "MODES", {"prison_pause", "bozak_pause"}},
     {"visuals", "Visuals", "Player ESP, colors, HUD, field of view and glow", visuals_page, always, "LOOK", {}},

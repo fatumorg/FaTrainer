@@ -24,7 +24,7 @@ inline void missions_card(const std::vector<progress::Quest>& quests) {
     begin_card("missions", "MISSIONS");
     segmented("which", TABS, 2, finished, ImGui::GetContentRegionAvail().x);
     search_box("##mission", "Search missions...", filter, sizeof filter);
-    note("Go takes you to the beginning of a mission, on any map. Every mission that follows from it has to be played again. Going to a mission you have not started marks the ones before it as finished. Your save is first copied to fatrainer_saves in the game folder. Works when you are the host.");
+    note("Go starts a mission at its first goal, on any map, without the talk before it. Challenges take you to their start. Every mission that follows from it has to be played again. Going to a mission you have not started marks the ones before it as finished. Your save is first copied to fatrainer_saves in the game folder. Works when you are the host.");
     std::string f = lower(filter);
     float button = text_fit(S(90), {"Go", "Sure?"});
     int shown = 0, story = -1;
@@ -92,7 +92,10 @@ inline void collectables_card(const std::vector<progress::Collected>& finds, con
     ImGui::BeginDisabled(!nearest);
     if (accent_button("Nearest missing", {ImGui::GetContentRegionAvail().x, S(38)})) go_to_place(nearest);
     ImGui::EndDisabled();
-    note("Go teleports you to a collectable on the map you are on. For the others you see the map they are on.");
+    ImGui::BeginDisabled(!nearest || progress::collecting);
+    if (accent_button(progress::collecting ? "Collecting..." : "Collect all on this map", {ImGui::GetContentRegionAvail().x, S(38)})) progress::collect_all();
+    ImGui::EndDisabled();
+    note("Collect all takes every missing collectable on the map you are on, from where you stand. Go teleports you to one. For the others you see the map they are on.");
     for (auto& c : finds) {
         progress_row(c.name.c_str(), c.tally);
         if (c.missing.empty() || !ImGui::TreeNode(c.name.c_str(), "Missing %d", (int)c.missing.size())) continue;

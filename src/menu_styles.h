@@ -30,6 +30,8 @@ inline void page_icon(ImDrawList* dl, const char* id, ImVec2 c, float s, ImU32 c
         dl->PathLineTo(P(0, 0.92f));
         dl->PathStroke(col, ImDrawFlags_Closed, t);
         disc(0, -0.3f, 0.16f);
+    } else if (!strcmp(id, "aim")) {
+        ring(0, 0, 0.88f), ring(0, 0, 0.5f), disc(0, 0, 0.16f);
     } else if (!strcmp(id, "survivor")) {
         poly({{-0.72f, -0.68f}, {0, -0.95f}, {0.72f, -0.68f}, {0.72f, 0.08f}, {0, 0.95f}, {-0.72f, 0.08f}}, true);
     } else if (!strcmp(id, "zombie")) {

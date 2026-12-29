@@ -412,14 +412,20 @@ inline void schedule_step(const float m[16], cheats::Vec3 away, cheats::Vec3 fli
     if (key) pending_dodge = {key, now + r, STEP_MS};
 }
 
-inline void steer(const float m[16], cheats::Vec3 eye, cheats::Vec3 target) {
-    float want_yaw, want_pitch, yaw, pitch;
-    aim_angles(eye, target, want_yaw, want_pitch);
-    cheats::Vec3 f = forward_of(m);
-    aim_angles({0, 0, 0}, f, yaw, pitch);
-    float dyaw = std::remainder(want_yaw - yaw, 2 * 3.14159265f), dpitch = want_pitch - pitch;
-    long dx = std::lround(std::clamp(dyaw * AIM_COUNTS_PER_RADIAN * AIM_GAIN, -AIM_MAX_COUNTS, AIM_MAX_COUNTS));
-    long dy = std::lround(std::clamp(-dpitch * AIM_COUNTS_PER_RADIAN * AIM_GAIN, -AIM_MAX_COUNTS, AIM_MAX_COUNTS));
+struct Turn { float x, y; };
+
+inline Turn turn_counts(cheats::Vec3 view, cheats::Vec3 want, float gain) {
+    float yaw, pitch, want_yaw, want_pitch, k = AIM_COUNTS_PER_RADIAN * gain;
+    aim_angles({0, 0, 0}, view, yaw, pitch), aim_angles({0, 0, 0}, want, want_yaw, want_pitch);
+    return {std::clamp(std::remainder(yaw - want_yaw, 2 * 3.14159265f) * k, -AIM_MAX_COUNTS, AIM_MAX_COUNTS), std::clamp((pitch - want_pitch) * k, -AIM_MAX_COUNTS, AIM_MAX_COUNTS)};
+}
+
+inline void steer(cheats::Vec3 view, cheats::Vec3 want, float gain = AIM_GAIN) {
+    static Turn left{};
+    Turn t = turn_counts(view, want, gain);
+    left.x += t.x, left.y += t.y;
+    long dx = std::lround(left.x), dy = std::lround(left.y);
+    left.x -= dx, left.y -= dy;
     input::look_x += dx, input::look_y += dy;
 }
 
@@ -474,7 +480,7 @@ inline void auto_evade() {
     if (now < aim_until) {
         auto t = std::find_if(players.begin(), players.end(), [&](const EspTarget& e) { return e.p == aim_at; });
         if (t == players.end()) t = std::min_element(players.begin(), players.end(), [](const EspTarget& a, const EspTarget& b) { return a.hunter > b.hunter || (a.hunter == b.hunter && a.distance < b.distance); });
-        if (t != players.end() && (t->hunter || t->p == aim_at)) steer(m, eye, {t->feet.x, t->feet.y + BODY_HEIGHT * 0.6f, t->feet.z});
+        if (t != players.end() && (t->hunter || t->p == aim_at)) steer(forward_of(m), {t->feet.x - eye.x, t->feet.y + BODY_HEIGHT * 0.6f - eye.y, t->feet.z - eye.z});
     }
     if (uv_at >= 0 && now >= uv_at) uv_at = -1, flash_uv();
 }

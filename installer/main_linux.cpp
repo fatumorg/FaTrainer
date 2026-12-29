@@ -9,7 +9,7 @@
 #include "backends/imgui_impl_opengl3_loader.h"
 #include "ui.h"
 
-static const char* program = "FaTrainer";
+static const char* program = LAUNCHER_FILE;
 
 extern "C" void* glfwGetX11Display(void);
 extern "C" unsigned long glfwGetX11Window(GLFWwindow* window);
@@ -88,8 +88,8 @@ int main(int, char** argv) {
         return 1;
     }
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
-    glfwWindowHintString(GLFW_X11_CLASS_NAME, "fatrainer");
-    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "fatrainer");
+    glfwWindowHintString(GLFW_X11_CLASS_NAME, LAUNCHER_ID);
+    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, LAUNCHER_ID);
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     struct Context { int major, minor; const char* glsl; };
     const Context contexts[] = {{3, 0, "#version 130"}, {2, 1, "#version 120"}};

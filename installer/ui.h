@@ -153,6 +153,11 @@ inline void dismiss_announcement(const std::string& id) {
     M.announcement = {};
 }
 
+#if FATRAINER_VISUALS
+const bool ONLY_VISUALS = true;
+#else
+const bool ONLY_VISUALS = false;
+#endif
 inline const char* VISUALS_DLL = "xinput1_3-visuals.dll";
 inline const char* VISUALS_INFO = "version-visuals.txt";
 
@@ -580,7 +585,7 @@ inline void init(float dpi_scale) {
     M.changelog = logic::parse_changelog(std::string((const char*)changelog_md, (size_t)(changelog_md_end - changelog_md)));
     M.game = platform::find_game();
     std::string choices = platform::read_file(installer_ini());
-    M.visuals = logic::ini_value(choices, "edition") == "visuals";
+    M.visuals = ONLY_VISUALS || logic::ini_value(choices, "edition") == "visuals";
     M.changelog_betas = logic::ini_value(choices, "changelog_betas") == "1";
     refresh_installed();
     fetch_release();
@@ -704,8 +709,8 @@ inline void shortcut_card(float width) {
     std::error_code ec;
     bool exists = fs::exists(platform::shortcut_file(), ec);
     if (note.empty())
-        note = platform::LINUX ? exists ? "FaTrainer is in your app menu. Press again after you move this file." : "Adds FaTrainer to your app menu, so you can search for it."
-                               : exists ? "FaTrainer is on your desktop and in the Start menu. Press again after you move this file." : "Adds FaTrainer to your desktop and the Start menu.";
+        note = platform::LINUX ? exists ? LAUNCHER_NAME " is in your app menu. Press again after you move this file." : "Adds " LAUNCHER_NAME " to your app menu, so you can search for it."
+                               : exists ? LAUNCHER_NAME " is on your desktop and in the Start menu. Press again after you move this file." : "Adds " LAUNCHER_NAME " to your desktop and the Start menu.";
     ImGui::PushClipRect(a, {b.x - S(190), b.y}, true);
     dl->AddText(F.small, F.small->FontSize, {a.x + S(20), a.y + S(42)}, C(bad ? BAD : SOFT), note.c_str());
     ImGui::PopClipRect();
@@ -718,7 +723,7 @@ inline void shortcut_card(float width) {
         std::string icon((const char*)icon_png, (size_t)(icon_png_end - icon_png));
 #endif
         bad = !platform::add_shortcut(icon, error);
-        note = bad ? "Could not add the shortcut: " + error + "." : "Added. Start FaTrainer from it to play with the trainer.";
+        note = bad ? "Could not add the shortcut: " + error + "." : "Added. Start " LAUNCHER_NAME " from it to play with the trainer.";
     }
     ImGui::SetCursorScreenPos({a.x, b.y});
     ImGui::Dummy({width, 0});
@@ -955,6 +960,7 @@ inline void detail(float width) {
             }
             for (const logic::Release& release : view.releases) {
                 if (ready && release.version == view.latest.version && !view.on_beta) continue;
+                if (view.visuals && !release.visuals) continue;
                 if (ImGui::Selectable(release.version.c_str(), release.tag == view.chosen.tag)) {
                     std::lock_guard<std::mutex> l(M.mx);
                     M.chosen = release;
@@ -971,7 +977,7 @@ inline void detail(float width) {
         if (check_box(dl, "beta", "Beta builds", beta_box, beta, found)) toggle_ini_flag("beta", !beta);
         ImVec2 visuals_box{beta_box.x + S(232), beta_box.y};
         bool visuals = view.visuals;
-        if (check_box(dl, "visuals", "Visuals only", visuals_box, visuals, found)) set_visuals(!visuals);
+        if (!ONLY_VISUALS && check_box(dl, "visuals", "Visuals only", visuals_box, visuals, found)) set_visuals(!visuals);
         bool cheat_engine = view.cheat_engine;
         if (!view.visuals && check_box(dl, "cheat_engine", "Start Cheat Engine", {beta_box.x, beta_box.y + S(44)}, cheat_engine, found)) {
             toggle_ini_flag("cheat_engine", !cheat_engine);
@@ -981,7 +987,7 @@ inline void detail(float width) {
         ImGui::SetCursorScreenPos({a.x, a.y + S(14) + S(44) + S(10) + (view.visuals ? 0 : S(44))});
         bool older = !view.chosen.tag.empty() && ready && newer_version(view.latest.version, view.chosen.version);
         bool unarmed = !view.chosen.tag.empty() && newer_version(FIRST_ARMED_VERSION, view.chosen.version);
-        std::string note = view.visuals ? "Visuals only installs the Visuals Version: your UV light, Night Hunter glow, HUD colors and texts, no cheats. It never connects to the internet and also runs when you start Dying Light from Steam."
+        std::string note = view.visuals ? "The Visuals Version has only looks: your UV light, Night Hunter glow, HUD colors and texts, no cheats. It never connects to the internet and also runs when you start Dying Light from Steam."
                          : unarmed ? "Versions before " + std::string(FIRST_ARMED_VERSION) + " also run when you start Dying Light from Steam. Play turns on Use older versions so it keeps working in game."
                            : older ? "Play turns on Use older versions so this version keeps working in game after newer ones are out."
                            : beta  ? "Play uses the beta build when it is newer than the latest release. Beta builds are what is being worked on right now and may have bugs."
@@ -1179,7 +1185,7 @@ inline void frame() {
     platform::caption_height = BAR;
     platform::caption_holes.clear();
     float controls_left = window_controls(size.x);
-    const char* WORD = "FaTrainer";
+    const char* WORD = LAUNCHER_NAME;
     float move = ease_in_out((t - 0.95f) / 0.8f);
     float font_size = lerp(F.intro->FontSize, F.brand->FontSize, move);
     ImFont* font = move >= 1 ? F.brand : F.intro;

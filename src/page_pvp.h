@@ -135,17 +135,6 @@ inline void kill_card(bool hunter) {
     end_card();
 }
 
-inline void aim_angle_slider() {
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Aim angle");
-    ImGui::SameLine(0, S(16));
-    ImGui::SetNextItemWidth(std::min(S(260), ImGui::GetContentRegionAvail().x));
-    float& angle = config::cfg.pvp.aim_angle;
-    if (ImGui::SliderFloat("##aimangle", &angle, 1, 180, "%.0f degrees")) angle = std::clamp(angle, 1.0f, 180.0f);
-    if (ImGui::IsItemDeactivatedAfterEdit()) save_config();
-    note("How far off your aim a player can be and still get hit.");
-}
-
 inline void zombie_page() {
     begin_card("hunter", "HUNTER");
     cheat_switch("god", "Hunter god mode");
@@ -161,10 +150,6 @@ inline void zombie_page() {
     cheat_switch("z_pound_hits");
     cheat_switch("unevadeable");
     cheat_switch("z_camo");
-    end_card();
-    begin_card("aim", "AIM");
-    cheat_switch("spit_aim");
-    aim_angle_slider();
     end_card();
     begin_card("reach", "ATTACK REACH");
     tweak_sliders(cheats::G_ZOMBIE);
@@ -187,10 +172,6 @@ inline void survivor_page() {
     cheat_switch("auto_flare");
     cheat_switch("one_hit_hunter");
     cheat_switch("anti_afk");
-    end_card();
-    begin_card("aim", "AIM");
-    cheat_switch("silent_aim");
-    aim_angle_slider();
     end_card();
     kill_card(false);
     size_t left = cheats::living_nests().size();

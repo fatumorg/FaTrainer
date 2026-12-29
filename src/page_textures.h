@@ -134,6 +134,19 @@ inline void picture_editor() {
     ImGui::EndDisabled();
 }
 
+inline std::string emblem_levels(const std::string& name) {
+    static const char* LEVELS[] = {"levels 1 to 24", "levels 25 to 49", "levels 50 to 74", "levels 75 to 99", "levels 100 to 124", "levels 125 to 149",
+                                   "levels 150 to 174", "levels 175 to 199", "levels 200 to 224", "levels 225 to 249", "level 250"};
+    const std::string EMBLEM = "legend_emblem_", SMALL = "small_";
+    std::string key = textures::file_key(name);
+    if (key.compare(0, EMBLEM.size(), EMBLEM)) return "";
+    key = key.substr(EMBLEM.size());
+    if (!key.compare(0, SMALL.size(), SMALL)) key = key.substr(SMALL.size());
+    if (key.empty() || key.size() > 2 || key.find_first_not_of("0123456789") != std::string::npos) return "";
+    int tier = atoi(key.c_str());
+    return tier < (int)std::size(LEVELS) ? LEVELS[tier] : "";
+}
+
 inline bool textures_card() {
     using textures::Found;
     static std::vector<Found> list;
@@ -171,7 +184,8 @@ inline bool textures_card() {
             bool mine = textures::custom_for(textures::file_key(f.name));
             if (mine) ImGui::PushStyleColor(ImGuiCol_Text, V(T.accent));
             ImGui::PushID(i);
-            if (ImGui::Selectable(f.name.c_str(), texture_editor.open && texture_editor.picture.name == f.name)) open_picture(f);
+            std::string levels = emblem_levels(f.name);
+            if (ImGui::Selectable((f.name + (levels.empty() ? "" : "  (" + levels + ")")).c_str(), texture_editor.open && texture_editor.picture.name == f.name)) open_picture(f);
             ImGui::PopID();
             if (mine) ImGui::PopStyleColor();
         }

@@ -27,6 +27,18 @@ namespace fs = std::filesystem;
 
 namespace platform {
 
+#if FATRAINER_VISUALS
+#define LAUNCHER_FILE "FaTrainerVisuals"
+#define LAUNCHER_NAME "FaTrainer Visuals"
+#define LAUNCHER_ID "fatrainer-visuals"
+#define LAUNCHER_INFO "installer-visuals-"
+#else
+#define LAUNCHER_FILE "FaTrainer"
+#define LAUNCHER_NAME "FaTrainer"
+#define LAUNCHER_ID "fatrainer"
+#define LAUNCHER_INFO "installer-"
+#endif
+
 const std::string FOLDER_PICKER_MISSING = "\x01";
 
 struct Rect { float x0, y0, x1, y1; };
@@ -50,8 +62,8 @@ inline fs::path config_dir() {
     return data ? fs::path(data) / "FaTrainer" : fs::path();
 }
 
-const char* INSTALLER_ASSET = "FaTrainer.exe";
-const char* INSTALLER_INFO = "installer-windows.txt";
+const char* INSTALLER_ASSET = LAUNCHER_FILE ".exe";
+const char* INSTALLER_INFO = LAUNCHER_INFO "windows.txt";
 
 inline fs::path self_path() {
     std::wstring path(32768, L'\0');
@@ -136,7 +148,7 @@ inline std::vector<fs::path> shortcut_files() {
     std::vector<fs::path> out;
     for (REFKNOWNFOLDERID id : {FOLDERID_Desktop, FOLDERID_Programs}) {
         PWSTR dir = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &dir))) out.push_back(fs::path(dir) / L"FaTrainer.lnk");
+        if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &dir))) out.push_back(fs::path(dir) / LAUNCHER_NAME ".lnk");
         CoTaskMemFree(dir);
     }
     return out;
@@ -157,7 +169,7 @@ inline bool add_shortcut(const std::string&, std::string& error) {
         if (ok) {
             link->SetPath(exe.c_str());
             link->SetWorkingDirectory(exe.parent_path().c_str());
-            link->SetDescription(L"Play Dying Light with FaTrainer");
+            link->SetDescription(L"Play Dying Light with " LAUNCHER_NAME);
             link->SetIconLocation(exe.c_str(), 0);
             ok = SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&persist))) && SUCCEEDED(persist->Save(file.c_str(), TRUE));
         }
@@ -218,8 +230,8 @@ inline fs::path xdg(const char* variable, const char* fallback) {
 
 inline fs::path config_dir() { return xdg("XDG_CONFIG_HOME", ".config") / "fatrainer"; }
 
-const char* INSTALLER_ASSET = "FaTrainer";
-const char* INSTALLER_INFO = "installer-linux.txt";
+const char* INSTALLER_ASSET = LAUNCHER_FILE;
+const char* INSTALLER_INFO = LAUNCHER_INFO "linux.txt";
 
 inline fs::path self_path() {
     static const fs::path at_start = [] {
@@ -249,8 +261,8 @@ inline void restart_self() {
 }
 inline fs::path applications_dir() { return xdg("XDG_DATA_HOME", ".local/share") / "applications"; }
 inline fs::path icons_dir() { return xdg("XDG_DATA_HOME", ".local/share") / "icons" / "hicolor" / "256x256" / "apps"; }
-inline fs::path shortcut_file() { return applications_dir() / "fatrainer.desktop"; }
-inline fs::path shortcut_icon() { return icons_dir() / "fatrainer.png"; }
+inline fs::path shortcut_file() { return applications_dir() / LAUNCHER_ID ".desktop"; }
+inline fs::path shortcut_icon() { return icons_dir() / LAUNCHER_ID ".png"; }
 
 inline bool on_nixos() {
     std::ifstream release("/etc/os-release");
@@ -277,16 +289,15 @@ inline bool add_shortcut(const std::string& icon_png, std::string& error) {
     fs::remove(icons_dir() / "fatrainer-installer.png", ec);
     std::ofstream(shortcut_icon(), std::ios::binary | std::ios::trunc).write(icon_png.data(), (std::streamsize)icon_png.size());
     std::ofstream desktop(shortcut_file(), std::ios::trunc);
-    desktop << "[Desktop Entry]\nType=Application\nName=FaTrainer\nGenericName=Dying Light trainer\n"
-            << "Comment=Play Dying Light with FaTrainer | Dying Light\n"
+    desktop << "[Desktop Entry]\nType=Application\nName=" LAUNCHER_NAME "\nGenericName=Dying Light trainer\n"
+            << "Comment=Play Dying Light with " LAUNCHER_NAME " | Dying Light\n"
             << "Exec=" << (on_nixos() ? "steam-run " : "") << desktop_quoted(exe.string()) << "\n"
-            << "Path=" << exe.parent_path().string() << "\nIcon=fatrainer\nTerminal=false\nCategories=Game;\n"
-            << "Keywords=Dying Light;trainer;FaTrainer;cheats;\nStartupWMClass=fatrainer\n";
+            << "Path=" << exe.parent_path().string() << "\nIcon=" LAUNCHER_ID "\nTerminal=false\nCategories=Game;\n"
+            << "Keywords=Dying Light;trainer;FaTrainer;\nStartupWMClass=" LAUNCHER_ID "\n";
     if (!desktop) return error = "could not write " + shortcut_file().string(), false;
     return true;
 }
 
-// A shortcut added by an older launcher keeps that launcher's icon until the icon is written again.
 inline void refresh_shortcut_icon(const std::string& icon_png) {
     std::error_code ec;
     if (!fs::exists(shortcut_file(), ec)) return;
@@ -378,8 +389,6 @@ inline std::string read_file(const fs::path& p) {
     return std::string(std::istreambuf_iterator<char>(f), {});
 }
 
-// A second copy of the game (another Steam account's library) is left alone: a process counts when its folder,
-// the exe's on Windows and the working directory under Proton, is the chosen game folder or cannot be read.
 inline bool in_game_dir(const fs::path& folder, const fs::path& dir) {
     std::error_code ec;
     return dir.empty() || folder.empty() || fs::equivalent(folder, dir, ec) || ec;

@@ -87,9 +87,31 @@ struct Pvp {
     int evade[EVADE_ATTACKS] = {EVADE_DODGE, EVADE_AIM_UV, EVADE_LOCK, EVADE_DODGE};
     bool instant = false;
     float kill_delay = 2;
-    float aim_angle = 20;
     int kill_target = TARGET_ALL;
     float nest_delay = 0.5f;
+};
+
+enum AimWeapon { AIM_FIREARM, AIM_SPIT, AIM_THROW, AIM_WEAPONS };
+enum SwitchMode { SWITCH_LAST, SWITCH_NEXT, SWITCH_KIND, SWITCH_MODES };
+const float CROSSBOW_DELAY_MIN = 0.2f, CROSSBOW_DELAY_MAX = 5;
+enum AimEnemy { AIM_HUNTER, AIM_SURVIVORS, AIM_ZOMBIES, AIM_VIRALS, AIM_VOLATILES, AIM_SPECIALS, AIM_PEOPLE, AIM_ENEMIES };
+enum AimPart { AIM_HEAD, AIM_CHEST, AIM_STOMACH, AIM_ARMS, AIM_LEGS, AIM_PARTS };
+enum AimFirst { AIM_CROSSHAIR, AIM_NEAREST, AIM_WEAKEST, AIM_FIRSTS };
+const float AIM_FOV_MAX = 180, AIM_SMOOTH_MAX = 20, AIM_RANGE_MIN = 5, AIM_RANGE_MAX = 150, AIM_DELAY_MIN = 0.05f, AIM_DELAY_MAX = 3;
+
+struct Aim {
+    int key = 0;
+    bool toggle = false, silent = true, show_fov = false, auto_shoot = false, visible = true, lead = true, keep = true;
+    float fov = 20, smooth = 4, range = 100, delay = 0.15f;
+    int parts = 1 << AIM_HEAD | 1 << AIM_CHEST, enemies = ((1 << AIM_ENEMIES) - 1) & ~(1 << AIM_SURVIVORS), first = AIM_CROSSHAIR, spit = 3;
+};
+
+struct AimSpit : Aim {
+    AimSpit() { parts = 1 << AIM_CHEST, enemies = 1 << AIM_SURVIVORS, delay = 1; }
+};
+
+struct AimThrow : Aim {
+    AimThrow() { parts = 1 << AIM_CHEST, range = 40, delay = 1; }
 };
 
 const float TEXT_SIZE_MIN = 0.8f, TEXT_SIZE_MAX = 1.3f, SIDEBAR_MIN = 190, SIDEBAR_MAX = 320;
@@ -124,7 +146,9 @@ struct Config {
     std::vector<PageEntry> pages;
     std::vector<std::string> cheats_on;
     std::vector<std::pair<std::string, float>> tweaks;
-    int spit_keys[SPIT_KEYS] = {};
+    int spit_keys[SPIT_KEYS] = {}, throw_key = VK_MBUTTON, switch_key = 0, switch_mode = SWITCH_LAST;
+    float crossbow_delay = 1.2f;
+    Aim aim[AIM_WEAPONS] = {Aim(), AimSpit(), AimThrow()};
     std::map<std::string, int> cheat_keys;
     std::map<std::string, std::pair<float, float>> key_levels;
     std::map<std::string, int> config_keys;
@@ -670,13 +694,36 @@ inline void load(const std::string& path) {
                 for (int i = 0; i < EVADE_ATTACKS; i++) p.evade[i] = std::clamp(e[i], (int)EVADE_DODGE, (int)EVADE_AIM_UV);
                 p.instant = instant != 0, p.kill_target = std::clamp(target, (int)TARGET_ALL, (int)TARGET_PICKED);
                 p.kill_delay = std::clamp(p.kill_delay, 0.0f, 20.0f), p.nest_delay = std::clamp(p.nest_delay, 0.0f, 5.0f);
-                p.aim_angle = cfg.pvp.aim_angle;
                 cfg.pvp = p;
             }
         }
+        else if (k == "throw_key") {
+            int vk = atoi(v.c_str());
+            if (vk > 0 && vk < 255) cfg.throw_key = vk;
+        }
+        else if (k == "weapon_switch") {
+            int vk, mode;
+            float delay;
+            if (sscanf(v.c_str(), "%d,%d,%f", &vk, &mode, &delay) == 3 && std::isfinite(delay))
+                cfg.switch_key = vk > 0 && vk < 255 ? vk : 0, cfg.switch_mode = std::clamp(mode, 0, SWITCH_MODES - 1), cfg.crossbow_delay = std::clamp(delay, CROSSBOW_DELAY_MIN, CROSSBOW_DELAY_MAX);
+        }
         else if (k == "aim_angle") {
             float a;
-            if (sscanf(v.c_str(), "%f", &a) == 1 && std::isfinite(a)) cfg.pvp.aim_angle = std::clamp(a, 1.0f, 180.0f);
+            if (sscanf(v.c_str(), "%f", &a) == 1 && std::isfinite(a)) cfg.aim[AIM_FIREARM].fov = cfg.aim[AIM_SPIT].fov = std::clamp(a, 1.0f, AIM_FOV_MAX);
+        }
+        else if (k == "aim") {
+            int i, on[7];
+            Aim a;
+            if (sscanf(v.c_str(), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%f,%f,%f,%f,%d,%d,%d,%d", &i, &a.key, &on[0], &on[1], &on[2], &on[3], &on[4], &on[5], &on[6], &a.fov, &a.smooth, &a.range,
+                       &a.delay, &a.parts, &a.enemies, &a.first, &a.spit) == 17 &&
+                i >= 0 && i < AIM_WEAPONS && std::isfinite(a.fov + a.smooth + a.range + a.delay)) {
+                a.toggle = on[0], a.silent = on[1], a.show_fov = on[2], a.auto_shoot = on[3], a.visible = on[4], a.lead = on[5], a.keep = on[6];
+                a.key = a.key > 0 && a.key < 255 ? a.key : 0, a.first = std::clamp(a.first, 0, AIM_FIRSTS - 1), a.spit = std::clamp(a.spit, 0, SPIT_KEYS - 1);
+                a.fov = std::clamp(a.fov, 1.0f, AIM_FOV_MAX), a.smooth = std::clamp(a.smooth, 0.0f, AIM_SMOOTH_MAX);
+                a.range = std::clamp(a.range, AIM_RANGE_MIN, AIM_RANGE_MAX), a.delay = std::clamp(a.delay, AIM_DELAY_MIN, AIM_DELAY_MAX);
+                a.parts &= (1 << AIM_PARTS) - 1, a.enemies &= (1 << AIM_ENEMIES) - 1;
+                cfg.aim[i] = a;
+            }
         }
         else if (k == "remember_cheats") cfg.remember_cheats = v == "1";
         else if (k == "allow_older") cfg.allow_older = v == "1";
@@ -743,7 +790,12 @@ inline bool save(const std::string& path) {
     const auto& pv = cfg.pvp;
     fprintf(f, "pvp=%d,%d,%d,%d,%d,%.2f,%d,%.2f\n", pv.evade[0], pv.evade[1], pv.evade[2], pv.evade[3], (int)pv.instant, pv.kill_delay, pv.kill_target,
             pv.nest_delay);
-    fprintf(f, "aim_angle=%.0f\n", pv.aim_angle);
+    fprintf(f, "throw_key=%d\nweapon_switch=%d,%d,%.2f\n", cfg.throw_key, cfg.switch_key, cfg.switch_mode, cfg.crossbow_delay);
+    for (int i = 0; i < AIM_WEAPONS; i++) {
+        const auto& a = cfg.aim[i];
+        fprintf(f, "aim=%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.0f,%.2f,%d,%d,%d,%d\n", i, a.key, (int)a.toggle, (int)a.silent, (int)a.show_fov, (int)a.auto_shoot, (int)a.visible,
+                (int)a.lead, (int)a.keep, a.fov, a.smooth, a.range, a.delay, a.parts, a.enemies, a.first, a.spit);
+    }
     if (cfg.window[0] > 0 && cfg.window[1] > 0) fprintf(f, "window=%.0f,%.0f\n", cfg.window[0], cfg.window[1]);
     fprintf(f, "window_at=%.3f,%.3f\n", cfg.window_at[0], cfg.window_at[1]);
     for (auto& h : cfg.hidden_configs) fprintf(f, "hidden_config=%s\n", h.c_str());

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "aim.h"
+#include "loadout.h"
 #include "cheats.h"
 #include "game.h"
 #include "input.h"
@@ -485,6 +486,26 @@ inline std::string run(const std::string& line) {
                  (unsigned long long)rdv<uint64_t>(d + game::BLUEPRINT_MASKS + 8));
         return out + b;
     }
+    if (c == "rescan") {
+        game::refresh();
+        return out + "  " + game::g.status + "\n";
+    }
+    if (c == "swap") {
+        int a = 0, b1 = 0, d = 0, e = 0;
+        bool done = sscanf(p.s, "%d %d %d %d", &a, &b1, &d, &e) == 4 && loadout::swap_places && loadout::swap_places(cheats::player, a, b1, d, e);
+        return out + (done ? "  swapped\n" : "  refused\n");
+    }
+    if (c == "switchset") {
+        int mode = 0;
+        sscanf(p.s, "%d %f", &mode, &config::cfg.crossbow_delay), config::cfg.switch_mode = mode;
+        loadout::switch_weapon();
+        return out + "  switched\n";
+    }
+    if (c == "weapons") {
+        for (auto& w : loadout::weapons(cheats::player)) snprintf(b, sizeof b, "  place %d index %d sort %d loaded %d %s\n", w.place, w.index, w.sort, w.loaded, w.item ? game::str_at(rdv<uintptr_t>(rdv<uintptr_t>(w.item + cheats::ITEM_DESC) + game::g.desc_name))->id : "-"), out += b;
+        snprintf(b, sizeof b, "  held %d last %d\n", loadout::held_slot(cheats::player), loadout::last_slot);
+        return out + b;
+    }
     if (c == "give") {
         char id[96] = {};
         int n = 1, kind = game::K_BACKPACK;
@@ -629,16 +650,16 @@ inline std::string run(const std::string& line) {
     if (c == "phases") {
         char id[96] = {};
         sscanf(p.s, "%95s", id);
-        for (auto& q : progress::read_quests(progress::manager_fn()))
+        for (auto& q : progress::all_quests(progress::manager_fn()))
             if (q.id == id)
-                for (uintptr_t at : progress::phases_of(q.at)) snprintf(b, sizeof b, "  %llx %s [%s] state %d place %d\n", (unsigned long long)at, game::class_name(at).c_str(), progress::quest_id(at).c_str(), rdv<int>(at + progress::QUEST_STATE), 0), out += b;
+                for (uintptr_t at : progress::phases_of(q.at)) snprintf(b, sizeof b, "  %llx %s [%s] state %d objective %d\n", (unsigned long long)at, game::class_name(at).c_str(), progress::quest_id(at).c_str(), rdv<int>(at + progress::QUEST_STATE), rdv<uintptr_t>(at + progress::PHASE_OBJECTIVE) != 0), out += b;
         return out;
     }
     if (c == "dummy") {
         cheats::Vec3 at{};
         int hunter = 0;
         bool on = sscanf(p.s, "%f %f %f %d", &at.x, &at.y, &at.z, &hunter) >= 3;
-        aim::dummy = {at, {}, hunter != 0, (uintptr_t)on};
+        aim::dummy = {at, {}, hunter ? config::AIM_HUNTER : config::AIM_SURVIVORS, (uintptr_t)on};
         return out + (on ? "  set\n" : "  off\n");
     }
     if (c == "go") {
@@ -651,6 +672,42 @@ inline std::string run(const std::string& line) {
         for (auto& f : progress::collected(have)) snprintf(b, sizeof b, "  %s %d/%d\n", f.name.c_str(), f.tally.done, f.tally.all), out += b;
         if (!p.s || !*p.s) return out;
         for (auto& id : have) out += "  " + id + "\n";
+        return out;
+    }
+    if (c == "collectall") {
+        auto have = progress::collected_ids();
+        auto all = progress::collectables_here();
+        int missing = 0;
+        for (uintptr_t o : all) {
+            const char* id = progress::item_of(rdv<uint32_t>(o + progress::COLLECTABLE_ITEM));
+            if (id && !have.count(id)) missing++, out += std::string("  missing ") + id + "\n";
+        }
+        snprintf(b, sizeof b, "  %zu here, %d missing\n", all.size(), missing), out += b;
+        if (atoi(p.s)) progress::collect_all();
+        return out;
+    }
+    if (c == "aimset" || c == "throwset") {
+        auto& a = config::cfg.aim[c == "throwset" ? config::AIM_THROW : cheats::playing_hunter() ? config::AIM_SPIT : config::AIM_FIREARM];
+        int silent = a.silent, shoot = a.auto_shoot, enemies = a.enemies, parts = a.parts, show = a.show_fov;
+        sscanf(p.s, "%f %d %f %d %d %d %d", &a.fov, &silent, &a.smooth, &shoot, &enemies, &parts, &show);
+        a.silent = silent, a.auto_shoot = shoot, a.enemies = enemies, a.parts = parts, a.show_fov = show;
+        return out + "  set\n";
+    }
+    if (c == "ai") {
+        cheats::Vec3 me = cheats::player_position(), at;
+        static cheats::EngineVector found{};
+        found.size = 0;
+        cheats::find_in_radius(cheats::current_level(), &found, &me, (float)atof(p.s), 0, false, nullptr);
+        for (uint32_t i = 0; i < found.size && found.data; i++) {
+            uintptr_t a = found.data[i] - game::g.human_control;
+            if (rdv<uintptr_t>(a) != game::g.vt_human) continue;
+            cheats::position_of(found.data[i], &at);
+            cheats::Vec3 head = aim::part_at(a, aim::BONES[0], at), hip = aim::part_at(a, aim::BONES[2], at);
+            uintptr_t module = rdv<uintptr_t>(a + aim::AI_HEALTH);
+            snprintf(b, sizeof b, "  %llx kind %d hostile %d health %.0f/%.0f at %.1f %.1f %.1f, %.0f m, head +%.2f, stomach +%.2f, seen %d\n", (unsigned long long)a, aim::ai_kind(a), aim::hostile(a, cheats::player),
+                     rdv<float>(module + cheats::MODULE_HEALTH, NAN), cheats::max_health_of(a), at.x, at.y, at.z, cheats::distance(me, at), head.y - at.y, hip.y - at.y,
+                     aim::clear_line({me.x, me.y + 1.6f, me.z}, head)), out += b;
+        }
         return out;
     }
     if (c == "fg") {

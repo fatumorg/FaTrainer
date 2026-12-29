@@ -17,6 +17,7 @@
 #include "dlc.h"
 #include "pvp.h"
 #include "aim.h"
+#include "loadout.h"
 #include "announce.h"
 #include "detect.h"
 #include "lobby.h"
@@ -307,7 +308,9 @@ int main(int argc, char** argv) {
         std::string builds = "[{\"tag_name\": \"v2.2-b1\", \"a\": \"/xinput1_3.dll\" \"/version.txt\"},{\"tag_name\": \"v2.2-b3\", \"a\": \"/xinput1_3.dll\" \"/version.txt\"},"
                              "{\"tag_name\": \"v2.2\", \"a\": \"/xinput1_3.dll\" \"/version.txt\"},{\"tag_name\": \"v2.3\", \"a\": \"/xinput1_3.dll\" \"/version.txt\"}]";
         auto newest = logic::installable_releases(builds);
-        CHECK(newest.size() == 2 && newest[0].version == "2.3" && newest[1].version == "2.2" && newest[1].tag == "v2.2");
+        CHECK(newest.size() == 2 && newest[0].version == "2.3" && newest[1].version == "2.2" && newest[1].tag == "v2.2" && !newest[0].visuals);
+        auto looks = logic::installable_releases("[{\"tag_name\": \"v2.5\", \"a\": \"/xinput1_3.dll\" \"/version.txt\" \"/xinput1_3-visuals.dll\" \"/version-visuals.txt\"}]");
+        CHECK(looks.size() == 1 && looks[0].visuals);
         CHECK(logic::needs_install("", "2.3", true, false) && logic::needs_install(logic::LEGACY_VERSION, "2.3", true, false) && logic::needs_install("2.2", "2.3", true, false));
         CHECK(logic::trainer_edition_in(std::string("xx FaTrainer-version:2.5 b6\0FaTrainer-edition:Visuals\0", 54)) == "Visuals");
         CHECK(logic::trainer_edition_in("FaTrainer-version:2.4 FaTrainer | Dying Light") == "Fatum" && logic::trainer_edition_in("").empty());
@@ -1118,6 +1121,22 @@ int main(int argc, char** argv) {
         auto step = game::find_code(game::g.base, aim::BULLET_STEP_CODE, 2), speed = game::find_code(game::g.base, aim::THROW_SPEED_CODE, 2);
         CHECK(step.size() == 1 && step[0] == game::g.base + 0x7123b0 && !memcmp((const void*)step[0], aim::BULLET_STEP_PROLOGUE, sizeof aim::BULLET_STEP_PROLOGUE));
         CHECK(speed.size() == 1 && speed[0] == game::g.base + 0xeebb30 && !memcmp((const void*)speed[0], aim::THROW_SPEED_PROLOGUE, sizeof aim::THROW_SPEED_PROLOGUE));
+        CHECK(aim::flies_straight(game::lookup("Throwable_Burningshuriken")) && aim::flies_straight(game::lookup("Throwable_ThrowingAxeAGen")) && !aim::flies_straight(game::lookup("Throwable_Molotov")));
+        CHECK(aim::throwable(game::lookup("Throwable_Molotov")) && !aim::throwable(game::lookup("Throwable_ZaidFlare")) && !aim::throwable(game::lookup("Medkit_StaminaPotion_HR")) && !aim::throwable(nullptr));
+        CHECK(*(uintptr_t*)(game::find_vtable(game::g.base, "DroppedItem") + aim::SLOT_LAUNCH * 8) == game::g.base + 0x6e2860);
+        CHECK(loadout::sort_of(game::lookup("Melee_Fists"), false) == loadout::NO_WEAPON && loadout::sort_of(game::lookup("Melee_AxeBigAGen"), false) == loadout::MELEE);
+        CHECK(loadout::install(game::g.base) && (uintptr_t)loadout::swap_places == game::g.base + 0xbf0140 && (uintptr_t)loadout::select_slot == game::g.base + 0xbd6f60);
+        {
+            using namespace loadout;
+            std::vector<Weapon> bag = {{IN_SLOT, 0, CROSSBOW, 0}, {IN_SLOT, 1, MELEE, 1}, {IN_SLOT, 2, NO_WEAPON, 0}, {IN_SLOT, 3, MELEE, 1}, {IN_BACKPACK, 5, CROSSBOW, 0}, {IN_BACKPACK, 9, CROSSBOW, 1}, {IN_BACKPACK, 11, MELEE, 1}};
+            CHECK(other_crossbow(bag, 0) == &bag[5] && other_crossbow({bag[0], bag[1]}, 0) == nullptr);
+            CHECK(next_weapon(bag, 0, 3, config::SWITCH_LAST) == &bag[3] && next_weapon(bag, 0, -1, config::SWITCH_LAST) == &bag[1] && next_weapon(bag, 0, 2, config::SWITCH_LAST) == &bag[1]);
+            CHECK(next_weapon(bag, 1, 0, config::SWITCH_NEXT) == &bag[3] && next_weapon(bag, 3, 0, config::SWITCH_NEXT) == &bag[0] && next_weapon(bag, -1, -1, config::SWITCH_NEXT) == &bag[0]);
+            CHECK(next_weapon(bag, 1, 0, config::SWITCH_KIND) == &bag[3] && next_weapon(bag, 0, 1, config::SWITCH_KIND) == &bag[4]);
+            CHECK(free_place(bag) == 0 && free_place({{IN_BACKPACK, 0, MELEE, 1}, {IN_BACKPACK, 1, MELEE, 1}, {IN_BACKPACK, 3, MELEE, 1}, {IN_SLOT, 2, MELEE, 1}}) == 2);
+            CHECK(next_weapon({}, -1, -1, config::SWITCH_NEXT) == nullptr);
+            CHECK(sort_of(game::lookup("Crossbow_SHU"), true) == CROSSBOW && sort_of(game::lookup("Crossbow_SHU"), false) == NO_WEAPON && sort_of(nullptr, true) == NO_WEAPON);
+        }
         auto closest = [](cheats::Vec3 at, cheats::Vec3 v, cheats::Vec3 pull, aim::Target t) {
             float best = 1e9f;
             const float DT = 0.001f;
@@ -1128,16 +1147,50 @@ int main(int argc, char** argv) {
             }
             return best;
         };
-        aim::Target runner{{5, 3, 30}, {8, 0, -2}, true, 1}, survivor{{-2, 1, 20}, {0, 0, 5}, false, 2};
+        aim::Target runner{{5, 3, 30}, {8, 0, -2}, config::AIM_HUNTER, 1}, survivor{{-2, 1, 20}, {0, 0, 5}, config::AIM_SURVIVORS, 2};
         cheats::Vec3 v{0, 0, 80}, pull{0, -0.5f, 0};
         CHECK(closest({0, 1.6f, 0}, v, pull, runner) > 3);
-        CHECK(aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, true, 20) && fabsf(aim::length(v) - 80) < 0.01f && closest({0, 1.6f, 0}, v, pull, runner) < 0.3f);
+        CHECK(aim::redirect({0, 1.6f, 0}, v, pull, {runner}, 20) && fabsf(aim::length(v) - 80) < 0.01f && closest({0, 1.6f, 0}, v, pull, runner) < 0.3f);
         v = {0, 0, 25}, pull = {0, -cheats::GRAVITY, 0};
-        CHECK(aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, false, 20) && closest({0, 1.6f, 0}, v, pull, survivor) < 0.3f);
+        CHECK(aim::redirect({0, 1.6f, 0}, v, pull, {survivor}, 20) && closest({0, 1.6f, 0}, v, pull, survivor) < 0.3f);
         v = {0, 0, -80};
-        CHECK(!aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, true, 20) && v.z == -80);
+        CHECK(!aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, 20) && v.z == -80);
         v = {0, 0, 0};
-        CHECK(!aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, true, 180));
+        CHECK(!aim::redirect({0, 1.6f, 0}, v, pull, {survivor, runner}, 180));
+        {
+            config::Aim a;
+            a.parts = 1 << config::AIM_CHEST, a.enemies = 1 << config::AIM_ZOMBIES | 1 << config::AIM_HUNTER, a.fov = 30;
+            std::vector<aim::Candidate> list;
+            auto put = [&](float x, float z, int kind, uintptr_t p, float health, uintptr_t keep) { aim::offer(list, a, {0, 1.2f, 0}, {0, 0, 1}, {{}, {}, kind, p, health}, {x, 0, z}, 0, keep); };
+            auto best = [&](uintptr_t keep) {
+                list.clear();
+                put(1, 20, config::AIM_ZOMBIES, 1, 100, keep), put(2, 10, config::AIM_HUNTER, 2, 50, keep), put(0, 20, config::AIM_PEOPLE, 3, 1, keep), put(20, 5, config::AIM_ZOMBIES, 4, 1, keep);
+                auto* t = aim::first_clear(list, {0, 1.2f, 0}, false);
+                return t ? t->p : 0;
+            };
+            CHECK(best(0) == 1 && list.size() == 2 && best(2) == 2);
+            a.first = config::AIM_NEAREST;
+            CHECK(best(0) == 2);
+            a.first = config::AIM_WEAKEST;
+            CHECK(best(0) == 2);
+            a.range = 15, a.first = config::AIM_CROSSHAIR;
+            CHECK(best(0) == 2);
+            a.parts = 0;
+            CHECK(best(0) == 0);
+            CHECK(aim::kind_of_logic(".?AVZombieLogicModule@@") == config::AIM_ZOMBIES && aim::kind_of_logic(".?AVHumanLogicModule@@") == config::AIM_PEOPLE &&
+                  aim::kind_of_logic(".?AVPrimeVolatileModule@@") == config::AIM_VOLATILES && aim::kind_of_logic(".?AVInfectedLogicModule@@") == config::AIM_VIRALS &&
+                  aim::kind_of_logic(".?AVThugLogicModule@@") == config::AIM_SPECIALS);
+            CHECK(aim::reachable({0, 0, 0}, {0, 0, 20}, 15.1f, 9.81f) && !aim::reachable({0, 0, 0}, {0, 0, 70}, 15.1f, 9.81f) && !aim::reachable({0, 0, 0}, {0, 15, 0}, 15.1f, 9.81f));
+            CHECK(aim::turn_gain(0, 0.003f) == pvp::AIM_GAIN && aim::turn_gain(20, 0.004f) < 0.02f && aim::turn_gain(1, 0.1f) == pvp::AIM_GAIN);
+            const float square[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+            CHECK(fabsf(aim::fov_radius(square, 45, 1000) - 500) < 0.1f && aim::fov_radius(square, 120, 1000) == 0);
+            a = config::Aim(), a.key = VK_RBUTTON;
+            CHECK(!aim::key_active(a, false) && aim::key_active(a, true) && !aim::key_active(a, false));
+            a.toggle = true;
+            CHECK(aim::key_active(a, true) && aim::key_active(a, true) && aim::key_active(a, false) && !aim::key_active(a, true) && !aim::key_active(a, false));
+            a.key = 0;
+            CHECK(aim::key_active(a, false));
+        }
 
         alignas(16) uint8_t bullet[0x290] = {};
         uint64_t holder[cheats::LOCAL_PLAYER / 8 + 1] = {}, root = (uintptr_t)holder;
@@ -1146,13 +1199,13 @@ int main(int argc, char** argv) {
         CHECK(cheats::local_player() == me && cheats::alive(me));
         {
             game::wr<uintptr_t>(b + aim::BULLET_SHOOTER, me), game::wr<cheats::Vec3>(b + aim::BULLET_AT, {0, 1.6f, 0}), game::wr<cheats::Vec3>(b + aim::BULLET_SPEED, {0, 0, 80});
-            aim::targets = {runner};
+            aim::targets[0] = {runner};
             CHECK(aim::aim_bullet(b) && game::rdv<cheats::Vec3>(b + aim::BULLET_SPEED).x > 5);
             game::wr<cheats::Vec3>(b + aim::BULLET_SPEED, {0, 0, 80}), game::wr<uintptr_t>(b + aim::BULLET_SHOOTER, b);
             CHECK(!aim::aim_bullet(b) && game::rdv<cheats::Vec3>(b + aim::BULLET_SPEED).x == 0);
             game::wr<uintptr_t>(b + aim::BULLET_SHOOTER, me), game::wr<uint8_t>(b + aim::BULLET_DONE, 1);
             CHECK(!aim::aim_bullet(b));
-            aim::targets.clear();
+            aim::targets[0].clear();
         }
         cheats::local_player_root = saved_root;
     }
@@ -1187,15 +1240,21 @@ int main(int argc, char** argv) {
         CHECK(found.size() == 4 && found[2].title == "Water Facility 2" && found[3].title == "Mother's Day" && found[3].story == progress::SIDE);
         auto harran = progress::quest_tally(found, 0), side = progress::quest_tally(found, progress::SIDE);
         CHECK(harran.done == 1 && harran.all == 2 && side.done == 1 && side.all == 2);
-        CHECK(progress::vt_checkpoint == game::g.base + 0x176fd28 && progress::phase_place_original && progress::phases_of(q).empty());
+        CHECK(progress::vt_collectable == game::g.base + 0x16586b0 && progress::vt_checkpoint == game::g.base + 0x176fd28 && progress::phase_place_original && progress::phases_of(q).empty());
         const int P = 3;
-        static uint8_t steps[P][0x60] = {};
+        static uint8_t steps[P][0x90] = {};
         static uintptr_t own[P] = {(uintptr_t)steps[0], (uintptr_t)steps[1], (uintptr_t)steps[2]};
         auto level_of = [&](uintptr_t quest) { return quest == list[4] ? 2 : 1; };
         game::wr<uintptr_t>(q + progress::QUEST_PHASES, (uintptr_t)own), game::wr<uint32_t>(q + progress::QUEST_PHASE_COUNT, P);
         CHECK(progress::phases_of(q).empty());
         for (int i = 0; i < P; i++) game::wr<uintptr_t>(own[i] + progress::PHASE_QUEST, q);
         CHECK(progress::phases_of(q).size() == P && !progress::landing_for(q, found, level_of));
+        CHECK(progress::opening_phase(q, found) == own[0]);
+        game::wr<uintptr_t>(own[1], progress::vt_challenge);
+        CHECK(progress::opening_phase(q, found) == own[1]);
+        game::wr<uintptr_t>(own[2] + progress::PHASE_OBJECTIVE, 1);
+        CHECK(progress::opening_phase(q, found) == own[2]);
+        CHECK(progress::challenge_start("Challenge_BestRunner") && !progress::challenge_start("Voltage"));
         game::wr<uintptr_t>(own[1], progress::vt_checkpoint), game::wr<uintptr_t>(own[2], progress::vt_checkpoint);
         CHECK(progress::landing_for(q, found, level_of) == own[1]);
         CHECK(progress::landing_for(list[2], found, level_of) == own[2] && !progress::landing_for(list[4], found, level_of));
@@ -1324,17 +1383,20 @@ int main(int argc, char** argv) {
         CHECK(pvp::grab_event(1) == pvp::EV_POUNCE && pvp::grab_event(2) == pvp::EV_TACKLE && pvp::grab_event(3) == pvp::EV_POUND && pvp::grab_event(4) == pvp::EV_DFA && pvp::grab_event(5) == pvp::EV_DROPKICK);
         auto kept = config::cfg;
         config::cfg = config::Config();
-        config::cfg.pvp.evade[2] = config::EVADE_DODGE, config::cfg.pvp.kill_delay = 4.5f, config::cfg.pvp.aim_angle = 35;
+        config::cfg.pvp.evade[2] = config::EVADE_DODGE, config::cfg.pvp.kill_delay = 4.5f, config::cfg.aim[1].fov = 35, config::cfg.aim[0].key = VK_RBUTTON, config::cfg.aim[0].silent = false, config::cfg.aim[0].enemies = 5, config::cfg.aim[2].range = 25, config::cfg.throw_key = 71, config::cfg.switch_key = 90, config::cfg.switch_mode = config::SWITCH_KIND, config::cfg.crossbow_delay = 1.5f;
         config::save("selftest_pvp.ini"), config::cfg = config::Config(), config::load("selftest_pvp.ini");
-        CHECK(config::cfg.pvp.aim_angle == 35);
+        CHECK(config::cfg.aim[1].fov == 35 && config::cfg.aim[0].fov == 20 && config::cfg.aim[0].key == VK_RBUTTON && !config::cfg.aim[0].silent && config::cfg.aim[0].enemies == 5);
+        CHECK(config::cfg.aim[1].silent && config::cfg.aim[1].enemies == 1 << config::AIM_SURVIVORS && config::cfg.aim[1].delay == 1);
         CHECK(config::cfg.pvp.evade[2] == config::EVADE_DODGE && config::cfg.pvp.kill_delay == 4.5f && config::cfg.pvp.evade[1] == config::EVADE_AIM_UV);
+        CHECK(config::cfg.aim[2].range == 25 && config::cfg.throw_key == 71 && config::cfg.switch_key == 90 && config::cfg.switch_mode == config::SWITCH_KIND && config::cfg.crossbow_delay == 1.5f);
         remove("selftest_pvp.ini");
         config::cfg = config::Config();
-        std::ofstream("selftest_old.ini") << "cheat=dodge_spit\ncheat_key=dodge_spit,117\nwheel_pin=dodge_spit\npvp=9,1,-3,0,1,99,7,0.5\n";
+        std::ofstream("selftest_old.ini") << "cheat=dodge_spit\ncheat_key=dodge_spit,117\nwheel_pin=dodge_spit\naim_angle=33\npvp=9,1,-3,0,1,99,7,0.5\n";
         config::load("selftest_old.ini");
         CHECK(std::find(config::cfg.cheats_on.begin(), config::cfg.cheats_on.end(), "evade_spit") != config::cfg.cheats_on.end() && config::cfg.cheat_keys["evade_spit"] == 117);
         CHECK(config::cfg.wheel_pins.size() == 1 && config::cfg.wheel_pins[0] == "evade_spit");
         CHECK(config::cfg.pvp.evade[0] == config::EVADE_AIM_UV && config::cfg.pvp.evade[2] == config::EVADE_DODGE && config::cfg.pvp.kill_delay == 20 && config::cfg.pvp.kill_target == config::TARGET_PICKED);
+        CHECK(config::cfg.aim[0].fov == 33 && config::cfg.aim[1].fov == 33);
         config::Profile old_profile;
         CHECK(config::read_cheat_line("cheat", "dodge_spit", old_profile) && old_profile.cheats.size() == 1 && old_profile.cheats[0] == "evade_spit");
         remove("selftest_old.ini");
@@ -1344,6 +1406,7 @@ int main(int argc, char** argv) {
         pvp::aim_angles({0, 0, 0}, {-5, 0, 5}, y2, p2);
         pvp::aim_angles({0, 0, 0}, {0, 5, 5}, y3, p3);
         CHECK(fabsf(y1 + y2) < 1e-4f && fabsf(p1) < 1e-4f && p3 > 0.7f && p3 < 0.9f && y1 > 0);
+        CHECK(pvp::turn_counts({0, 0, 1}, {0.1f, 0, 1}, 0.5f).x < -10 && pvp::turn_counts({0, 0, 1}, {-0.1f, 0, 1}, 0.5f).x > 10 && pvp::turn_counts({0, 0, 1}, {0, 0.1f, 1}, 0.5f).y < -10);
         pvp::Loop l;
         CHECK(!pvp::loop_fire(l, true, 10.0, 2.0f));
         CHECK(!pvp::loop_fire(l, true, 11.0, 2.0f) && pvp::loop_fire(l, true, 12.0, 2.0f) && !pvp::loop_fire(l, true, 13.0, 2.0f));

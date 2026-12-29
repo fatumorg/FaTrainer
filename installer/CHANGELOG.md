@@ -2,6 +2,8 @@
 
 ## 3.0
 
+- New: FaTrainer Visuals, a second launcher for Windows and Linux with only the Visuals Version of the trainer: every version that has one, beta builds and Remove from game. It updates itself and has its own shortcut.
+- With Visuals only ticked, the version list shows only the versions that have a Visuals Version.
 - Fixed: Play and Close Dying Light also closed a second copy of the game running from another folder (another Steam account's library). The launcher now only counts the Dying Light in the folder it installs into.
 - Fixed: on Linux, an app menu shortcut added by an older launcher kept the old orange icon. The launcher puts the current icon there when it starts.
 - New: Show beta builds on the Changelog tab. Unticked, the changelog lists only the final versions, and each final lists everything new and every fix from its beta builds. Tick it to see every beta build too. The launcher remembers your choice.
