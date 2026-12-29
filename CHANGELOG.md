@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0 b33
+
+Lobby Update
+
+- Fixed: missions you go to on the Progress page did not show up in the game. Go now also tracks the mission, so its goal and marker appear, and takes you to that marker when the mission has no starting place of its own. Some missions have no marker until the game offers them one, for example at a certain time of day.
+- Fixed: collectables you already have were not counted, so the page always showed 0.
+- New: the Progress page also lists blueprints, Hellraid notes, and The Following outfits, paint jobs and buggy decorations. Flags are marked as the ones that give agility points.
+- Fixed: Spit aimbot only turned one of the four spits. It now turns all of them.
+- Fixed: Evade spits did not see three of the four spits.
+- This is a beta build. Missions, the collectable count, picking up a flag, all four spits and silent aim with a crossbow were checked in a running game, the two aimbots on a test target and not on another player. Evade spits was only checked by the self test.
+
 ## 3.0 b32
 
 Lobby Update

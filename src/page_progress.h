@@ -1,15 +1,5 @@
 #pragma once
 
-inline const std::set<std::string>& collected_ids() {
-    static std::set<std::string> have;
-    have.clear();
-    for (auto& inv : game::g.invs)
-        if (inv.kind == game::K_COLLECTABLES)
-            for (auto& it : inv.items)
-                if (it.info) have.insert(it.info->id);
-    return have;
-}
-
 inline void progress_row(const char* name, progress::Tally t) {
     if (!t.all) return;
     std::string count = std::to_string(t.done) + " / " + std::to_string(t.all);
@@ -133,7 +123,7 @@ inline void progress_page() {
         std::lock_guard<std::mutex> l(progress::mx);
         s = progress::latest;
     }
-    auto finds = progress::collected(collected_ids());
+    auto finds = progress::collected(s.collected);
     progress::Tally found, unlocked;
     for (auto& c : finds) found.done += c.tally.done, found.all += c.tally.all;
     for (auto& a : s.achievements) unlocked.all++, unlocked.done += a.done;

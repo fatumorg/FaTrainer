@@ -197,6 +197,9 @@ static void init_imgui(IDXGISwapChain* sc) {
     DXGI_SWAP_CHAIN_DESC d;
     sc->GetDesc(&d);
     g_hwnd = d.OutputWindow;
+#if FATRAINER_DEV
+    input::focused = g_hwnd;
+#endif
     logf("overlay: device ok, window %p, %ux%u, windowed %d", (void*)g_hwnd, d.BufferDesc.Width, d.BufferDesc.Height, (int)d.Windowed);
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -401,6 +404,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
             visuals::apply_spit_colors(logf);
 #else
             cheats::tick();
+            progress::follow_arrival(GetTickCount());
 #endif
 #if FATRAINER_DEV
             probe::poll();

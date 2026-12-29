@@ -20,6 +20,9 @@ inline std::atomic<bool> pointing{false};
 inline std::atomic<long> point_x{0}, point_y{0};
 #endif
 
+#if FATRAINER_DEV
+inline HWND focused = nullptr;
+#endif
 using GetStateFn = HRESULT(WINAPI*)(void*, DWORD, void*);
 using GetDataFn = HRESULT(WINAPI*)(void*, DWORD, DIDEVICEOBJECTDATA*, DWORD*, DWORD);
 using AsyncKeyFn = SHORT(WINAPI*)(int);
@@ -39,7 +42,7 @@ inline std::vector<Injected> injected;
 inline DWORD injected_sequence = 0x40000000;
 const DWORD INJECT_FORGET = 1000;
 #if !FATRAINER_VISUALS
-inline std::atomic<long> look_x{0}, look_y{0};  // added mouse movement (probe, Aim + UV), used up by the next read
+inline std::atomic<long> look_x{0}, look_y{0};
 #endif
 
 inline bool held(BYTE dik) { return GetAsyncKeyState(MapVirtualKeyW(dik, MAPVK_VSC_TO_VK)) & 0x8000; }
@@ -102,7 +105,6 @@ inline bool mouse_device(void* device) {
 inline HRESULT WINAPI blocked_state(void* device, DWORD size, void* data) {
     HRESULT r = patch_for(device)->get_state(device, size, data);
 #if FATRAINER_DEV
-    // The rig's game window never has focus, so the device is never acquired: probe keys still go through.
     if (r == DIERR_NOTACQUIRED || r == DIERR_INPUTLOST) {
         if (data) memset(data, 0, size);
         r = DI_OK;
@@ -170,8 +172,6 @@ inline HRESULT WINAPI blocked_data(void* device, DWORD size, DIDEVICEOBJECTDATA*
 }
 
 #if FATRAINER_DEV
-// The game also asks Windows whether a key is still held (how long Space is held sets the jump height), so probe
-// keys count as held there too.
 inline bool injected_vk(int vk) {
     const int MOUSE_VK[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
     std::lock_guard<std::mutex> l(inject_mx);
@@ -225,6 +225,9 @@ inline int install(HMODULE engine) {
     if (auto p = hook_import(engine, "user32.dll", "GetAsyncKeyState", (void*)blocked_async_key)) real_async_key = (AsyncKeyFn)p;
     if (auto p = hook_import(engine, "user32.dll", "GetKeyState", (void*)blocked_key_state)) real_key_state = (AsyncKeyFn)p;
     if (auto p = hook_import(engine, "user32.dll", "GetKeyboardState", (void*)blocked_keyboard_state)) real_keyboard_state = (KeyboardFn)p;
+#if FATRAINER_DEV
+    hook_import(engine, "user32.dll", "GetFocus", (void*)+[]() -> HWND { return focused; });
+#endif
     return patched_count;
 }
 

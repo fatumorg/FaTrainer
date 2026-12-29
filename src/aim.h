@@ -32,6 +32,9 @@ inline BulletStepFn bullet_step_original = nullptr;
 inline ThrowSpeedFn throw_speed_original = nullptr;
 inline std::mutex mx;
 inline std::vector<Target> targets;
+#if FATRAINER_DEV
+inline Target dummy{};
+#endif
 inline std::map<uintptr_t, Seen> seen;
 
 inline float length(Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
@@ -94,6 +97,9 @@ inline void track() {
         if (!p.ally && !(p.health <= 0)) list.push_back({{p.feet.x, p.feet.y + cheats::BODY_HEIGHT * CHEST, p.feet.z}, s.v, p.hunter, p.p});
     }
     seen.swap(next);
+#if FATRAINER_DEV
+    if (dummy.p) list.push_back(dummy);
+#endif
     std::lock_guard<std::mutex> l(mx);
     targets.swap(list);
 }
@@ -116,7 +122,7 @@ inline bool aim_throw(uintptr_t thrown, Vec3& v) {
     uintptr_t me = cheats::local_player();
     if (!me || !cheats::playing_hunter() || game::rdv<uintptr_t>(thrown + THROWN_BY) != me || length(game::rdv<Vec3>(thrown + THROWN_SPEED)) > LEAST_SPEED) return false;
     int control = -1;
-    for (int c = 0; c < 2; c++)
+    for (int c = 0; c < cheats::THROWABLES; c++)
         if (cheats::vt_throwable[c] && game::rdv<uintptr_t>(thrown) == cheats::vt_throwable[c]) control = cheats::throwable_control[c];
     Vec3 at;
     if (control < 0 || !cheats::position_of(thrown + control, &at)) return false;
@@ -125,12 +131,23 @@ inline bool aim_throw(uintptr_t thrown, Vec3& v) {
 }
 
 inline void bullet_step_hook(uintptr_t bullet, float dt, bool force) {
+#if FATRAINER_DEV
+    Vec3 before = game::rdv<Vec3>(bullet + BULLET_SPEED);
+#endif
     if (cheats::is_on("silent_aim")) aim_bullet(bullet);
+#if FATRAINER_DEV
+    if (float turned = angle_between(before, game::rdv<Vec3>(bullet + BULLET_SPEED)); turned > 0.5f)
+        cheats::logf_hook("aim: bullet %.0f m/s turned %.1f degrees", length(before), turned);
+#endif
     bullet_step_original(bullet, dt, force);
 }
 
 inline void throw_speed_hook(uintptr_t thrown, const Vec3* v) {
     Vec3 turned = v ? *v : Vec3{};
+#if FATRAINER_DEV
+    if (v) cheats::logf_hook("aim: %s speed %.1f onto %.1f, mine %d, hunter %d", game::class_name(thrown).c_str(), length(*v), length(game::rdv<Vec3>(thrown + THROWN_SPEED)),
+        game::rdv<uintptr_t>(thrown + THROWN_BY) == cheats::local_player(), cheats::playing_hunter());
+#endif
     if (v && cheats::is_on("spit_aim") && aim_throw(thrown, turned)) {
         cheats::logf_hook("aim: spit turned %.0f degrees onto a survivor", angle_between(*v, turned));
         v = &turned;

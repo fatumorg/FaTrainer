@@ -570,7 +570,7 @@ int main(int argc, char** argv) {
     }
     visuals::locate(game::g.base);
     CHECK(game::g.vt_hud && visuals::hud_element_offset >= 0);
-    CHECK(cheats::vt_throwable[0] && cheats::vt_throwable[1] && cheats::throwable_control[0] > 0 && cheats::throwable_control[1] > 0);
+    CHECK(cheats::vt_throwable[0] && cheats::vt_throwable[1] && cheats::vt_throwable[2] == game::g.base + 0x1793ac0 && cheats::throwable_control[0] > 0 && cheats::throwable_control[1] > 0 && cheats::throwable_control[2] == 0x18);
     printf("throwables: control +%x +%x\n", cheats::throwable_control[0], cheats::throwable_control[1]);
     {
         cheats::Vec3 eye{0, 1.7f, 0}, still{};
@@ -1158,6 +1158,7 @@ int main(int argc, char** argv) {
     }
     {
         CHECK(progress::locate(game::g.base) && (uintptr_t)progress::manager_fn == game::g.base + 0xe00560 && (uintptr_t)progress::go_fn == game::g.base + 0xe09190);
+        CHECK((uintptr_t)progress::track_fn == game::g.base + 0x4f0f90 && (uintptr_t)progress::track_reason == game::g.base + 0x15cd618);
         const char* ids[] = {"game_root", "Q_Start01", "__helper", "WL_Water_Facility2", "Final_End_03_Rais_Tower", "Unnamed", "Side"};
         const int parents[] = {-1, 0, 1, 0, 1, 0, 0}, states[] = {2, 2, 2, 0, 1, 2, 2};
         const int N = 7;
@@ -1218,9 +1219,27 @@ int main(int argc, char** argv) {
             for (auto& item : family.missing)
                 if (strstr(item.id, "statue_") || strstr(item.id, "Cartrophy_") || strstr(item.id, "Flag_")) CHECK(!progress::places_of(item.id).empty());
         auto finds = progress::collected({"Collectable_Flag_01", "Collectable_Flag_02"});
-        const int totals[] = {100, 30, 17, 16};
-        for (int i = 0; i < 4; i++) CHECK(finds[i].tally.all == totals[i]);
-        CHECK(finds[1].tally.done == 2 && finds[1].missing.size() == 28 && finds[5].tally.all == 50 && finds[6].tally.all == 50 && finds[7].tally.all == 20 && finds[8].tally.all == 15);
+        const int totals[] = {48, 36, 100, 30, 17, 16, 13, 34, 50, 9, 45, 11, 50, 20, 15, 17};
+        CHECK(finds.size() == std::size(totals));
+        for (size_t i = 0; i < finds.size(); i++)
+            if (finds[i].tally.all != totals[i]) {
+                printf("%s has %d\n", finds[i].name.c_str(), finds[i].tally.all);
+                CHECK(false);
+            }
+        CHECK(finds[3].tally.done == 2 && finds[3].missing.size() == 28 && finds[3].missing[0].name == "Flag 03" && game::lookup("Collectable_Flag_01")->number == 80);
+        {
+            static uint8_t human[0xa00] = {}, container[0x100] = {}, inventory[0x80] = {};
+            static uint64_t taken[] = {0x10100000050, 0xbba30101000000d3, 0x7fffffff};
+            auto was_player = cheats::player;
+            auto was_vt = game::g.vt_player;
+            cheats::player = (uintptr_t)human, game::g.vt_player = 0x1234;
+            game::wr<uintptr_t>((uintptr_t)human, 0x1234), game::wr<uintptr_t>((uintptr_t)human + game::PLAYER_CONTAINERS, (uintptr_t)container);
+            game::wr<uintptr_t>((uintptr_t)container, game::g.vt_inv_container), game::wr<uintptr_t>((uintptr_t)container + game::CONTAINER_INVENTORIES + 16, (uintptr_t)inventory);
+            game::wr<uintptr_t>((uintptr_t)inventory, game::g.vt_inv[game::N_INV_CLASSES - 1]);
+            game::wr<cheats::EngineVector>((uintptr_t)inventory + progress::COLLECTED_LIST, {(uintptr_t*)taken, 3, 3});
+            CHECK(progress::collected_ids() == (std::set<std::string>{"Collectable_Flag_01", "Collectable_Zombiestatue_51"}));
+            cheats::player = was_player, game::g.vt_player = was_vt;
+        }
         auto from = std::filesystem::temp_directory_path() / "fatrainer_selftest_saves", to = from / "copy";
         std::filesystem::create_directories(from);
         std::ofstream(from / "save_coop_0.sav") << "progress";

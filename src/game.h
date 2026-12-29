@@ -773,13 +773,13 @@ inline void refresh() {
             if (k == K_BACKPACK && cap >= UNLIMITED) continue;
             if (n > 4000 || ((!arr || n == 0) && k != K_STASH)) continue;
             Inventory inv{o, k, cap, {}};
-            for (uint32_t i = 0; i < n; i++) {
+            for (uint32_t i = 0; i < n && k != K_COLLECTABLES; i++) {
                 uintptr_t it = rdv<uintptr_t>(arr + i * 8);
                 if (it < 0x10000 || rdv<int>(it + 0x40, INT32_MIN) == INT32_MIN) continue;
                 inv.items.push_back({it, nullptr, ""});
                 all.push_back(it);
             }
-            if (!inv.items.empty() || k == K_STASH) invs.push_back(std::move(inv));
+            if (!inv.items.empty() || k == K_STASH || k == K_COLLECTABLES) invs.push_back(std::move(inv));
         }
     int sc = 0;
     NameRule rule = calibrate_names(all, &sc);

@@ -16,7 +16,7 @@
 namespace progress {
 
 inline const char* GO_CODE = "E8 ? ? ? ? 41 B9 01 00 00 00 C6 44 24 28 01 4C 8B C7 C6 44 24 20 00 48 8B C8 E8";
-const int GO_CALL = 27, CALL_LENGTH = 5;
+const int GO_CALL = 27, CALL_LENGTH = 5, TRACK_REASON = 57, TRACK_CALL = 67, LEA_LENGTH = 7;
 const size_t TREES = 0x38, TREE_COUNT = 0x40, LEVEL = 0xb0, SYNC = 0xe0, SYNC_STATE = 0x4c;
 const size_t TREE_QUESTS = 0x20, TREE_QUEST_COUNT = 0x28;
 const size_t QUEST_NAME = 0x18, QUEST_STATE = 0x3c, QUEST_PARENT = 0xb0, QUEST_PHASES = 0xe8, QUEST_PHASE_COUNT = 0xf0, PHASE_QUEST = 0x50;
@@ -24,6 +24,7 @@ const int SLOT_QUEST_LEVEL = 0x68 / 8, SLOT_PHASE_PLACE = 0x420 / 8, SYNC_IDLE =
 const uint8_t PHASE_PLACE_PROLOGUE[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x83, 0x79, 0x50, 0x00};
 const uint32_t MOST_TREES = 256, MOST_QUESTS = 10000, MOST_PHASES = 4096, LONGEST_NAME = 96;
 const int DEEPEST = 200;
+const size_t COLLECTED_LIST = 0x40;
 enum State { NOT_STARTED, ACTIVE, DONE };
 
 inline const char* ENDINGS[] = {"Final_End_03_Rais_Tower", "WL_TheEnd"};
@@ -32,17 +33,22 @@ const int STORIES = 2, SIDE = STORIES;
 
 using ManagerFn = uintptr_t(__fastcall*)();
 using GoFn = bool(__fastcall*)(uintptr_t manager, uintptr_t, uintptr_t phase, int mode, bool teleport, bool restore_health);
+using TrackFn = void(__fastcall*)(uintptr_t goals, uintptr_t quest, const char* reason);
 using PhasePlaceFn = bool(__fastcall*)(uintptr_t phase, uintptr_t spawn);
 inline ManagerFn manager_fn = nullptr;
 inline GoFn go_fn = nullptr;
+inline TrackFn track_fn = nullptr;
+inline const char* track_reason = nullptr;
 inline PhasePlaceFn phase_place_original = nullptr;
 inline uintptr_t vt_checkpoint = 0, starting_phase = 0, landing_phase = 0;
+inline bool landed_elsewhere = false;
 
 struct Quest { uintptr_t at = 0, parent = 0; std::string id, title; int state = 0, story = SIDE, depth = 0; };
 struct Achievement { std::string name, about; bool done = false; };
-struct Snapshot { bool read = false; std::vector<Quest> quests; std::vector<Achievement> achievements; };
+struct Snapshot { bool read = false; std::vector<Quest> quests; std::vector<Achievement> achievements; std::set<std::string> collected; };
 struct Tally { int done = 0, all = 0; };
-struct Family { const char* key; const char* name; };
+enum Where { ANYWHERE, PLACED_IN_HARRAN, PLACED_IN_THE_FOLLOWING };
+struct Family { const char* key; const char* name; const char* one; Where where; };
 struct Missing { const char* id; std::string name; };
 struct Collected { std::string name; Tally tally; std::vector<Missing> missing; };
 
@@ -52,7 +58,9 @@ inline Snapshot latest;
 inline bool phase_place_hook(uintptr_t phase, uintptr_t spawn) {
     if (phase_place_original(phase, spawn)) return true;
     if (!phase || phase != starting_phase || game::rdv<uintptr_t>(landing_phase) != vt_checkpoint) return false;
-    return ((PhasePlaceFn)cheats::slot(landing_phase, SLOT_PHASE_PLACE))(landing_phase, spawn);
+    if (!((PhasePlaceFn)cheats::slot(landing_phase, SLOT_PHASE_PLACE))(landing_phase, spawn)) return false;
+    landed_elsewhere = game::rdv<uintptr_t>(landing_phase + PHASE_QUEST) != game::rdv<uintptr_t>(phase + PHASE_QUEST);
+    return true;
 }
 
 inline bool locate(uintptr_t base) {
@@ -60,11 +68,15 @@ inline bool locate(uintptr_t base) {
     if (hits.size() != 1) return false;
     manager_fn = (ManagerFn)game::rip_target(hits[0], 1, CALL_LENGTH);
     go_fn = (GoFn)game::rip_target(hits[0] + GO_CALL, 1, CALL_LENGTH);
+    if (game::rdv<uint8_t>(hits[0] + TRACK_CALL) == 0xE8) {
+        track_reason = (const char*)game::rip_target(hits[0] + TRACK_REASON, 3, LEA_LENGTH);
+        track_fn = (TrackFn)game::rip_target(hits[0] + TRACK_CALL, 1, CALL_LENGTH);
+    }
     vt_checkpoint = game::find_vtable(base, "CheckpointActionPhase@Quests");
     uintptr_t plain = game::find_vtable(base, "GoToPhase@Quests");
     if (!phase_place_original && vt_checkpoint && plain)
         phase_place_original = (PhasePlaceFn)game::detour(game::rdv<uintptr_t>(plain + SLOT_PHASE_PLACE * 8), PHASE_PLACE_PROLOGUE, sizeof PHASE_PLACE_PROLOGUE, (const void*)&phase_place_hook);
-    return phase_place_original != nullptr;
+    return phase_place_original && track_fn;
 }
 
 inline std::string quest_id(uintptr_t quest) {
@@ -158,14 +170,6 @@ inline std::vector<Achievement> read_achievements() {
     return out;
 }
 
-inline void refresh() {
-    Snapshot s;
-    if (manager_fn && cheats::alive(cheats::player)) s.quests = read_quests(manager_fn());
-    s.achievements = read_achievements(), s.read = true;
-    std::lock_guard<std::mutex> l(mx);
-    latest = std::move(s);
-}
-
 inline Tally quest_tally(const std::vector<Quest>& quests, int story) {
     Tally t;
     for (auto& q : quests)
@@ -174,25 +178,15 @@ inline Tally quest_tally(const std::vector<Quest>& quests, int story) {
 }
 
 inline const Family FAMILIES[] = {
-    {"Collectable_Zombiestatue_", "Zombie statuettes"}, {"Collectable_Flag_", "Flags"}, {"Collectable_BattleJournal_", "Battle journals"},
-    {"Collectable_VoiceMail_", "Voice mails"}, {"Collectable_Note_", "Notes"}, {"ZZZZ_Collectable_Following_Flag_", "The Following flags"},
-    {"ZZZZ_Collectable_Wasteland_Cartrophy_", "The Following car trophies"}, {"ZZZZ_Collectable_Mask_", "The Following masks"},
-    {"ZZZZ_Collectable_CommunityLetter_", "The Following letters"}, {"ZZZZ_Collectable_Note_", "The Following notes"}};
-
-inline std::vector<Collected> collected(const std::set<std::string>& have) {
-    std::vector<Collected> out;
-    for (auto& f : FAMILIES) {
-        Collected c{f.name, {}, {}};
-        for (auto& item : ITEMS) {
-            if (strncmp(item.id, f.key, strlen(f.key))) continue;
-            c.tally.all++;
-            if (have.count(item.id)) c.tally.done++;
-            else c.missing.push_back({item.id, *item.name ? item.name : readable(item.id + strlen(f.key))});
-        }
-        out.push_back(c);
-    }
-    return out;
-}
+    {"Craftplan_", "Blueprints", "Blueprint", PLACED_IN_HARRAN}, {"Craftplan_", "The Following blueprints", "Blueprint", PLACED_IN_THE_FOLLOWING},
+    {"Collectable_Zombiestatue_", "Zombie statuettes", "Statuette", ANYWHERE}, {"Collectable_Flag_", "Flags (agility points)", "Flag", ANYWHERE},
+    {"Collectable_BattleJournal_", "Battle journals", "Journal", ANYWHERE}, {"Collectable_VoiceMail_", "Voice mails", "Voice mail", ANYWHERE},
+    {"Collectable_Note_Hellraid_", "Hellraid notes", "Note", ANYWHERE}, {"Collectable_Note_", "Notes", "Note", ANYWHERE},
+    {"ZZZZ_Collectable_Following_Flag_", "The Following flags (agility points)", "Flag", ANYWHERE},
+    {"_CollectableOutfit_", "The Following outfits", "Outfit", PLACED_IN_THE_FOLLOWING}, {"_Collectable_Livery_", "The Following paint jobs", "Paint job", PLACED_IN_THE_FOLLOWING},
+    {"_Collectable_Decoration_", "The Following buggy decorations", "Decoration", PLACED_IN_THE_FOLLOWING},
+    {"ZZZZ_Collectable_Wasteland_Cartrophy_", "The Following car trophies", "Car trophy", ANYWHERE}, {"ZZZZ_Collectable_Mask_", "The Following masks", "Mask", ANYWHERE},
+    {"ZZZZ_Collectable_CommunityLetter_", "The Following letters", "Letter", ANYWHERE}, {"ZZZZ_Collectable_Note_", "The Following notes", "Note", ANYWHERE}};
 
 inline const std::vector<const ItemPlace*>& places_of(const std::string& id) {
     static const auto all = [] {
@@ -203,6 +197,67 @@ inline const std::vector<const ItemPlace*>& places_of(const std::string& id) {
     static const std::vector<const ItemPlace*> none;
     auto found = all.find(id);
     return found == all.end() ? none : found->second;
+}
+
+inline bool in_family(const char* id, const Family& f) {
+    if (f.where == ANYWHERE) return !strncmp(id, f.key, strlen(f.key));
+    if (!strstr(id, f.key)) return false;
+    auto& places = places_of(id);
+    return !places.empty() && !strcmp(places[0]->level, "wasteland") == (f.where == PLACED_IN_THE_FOLLOWING);
+}
+
+inline std::vector<Collected> collected(const std::set<std::string>& have) {
+    static const auto members = [] {
+        std::vector<std::vector<const ItemInfo*>> all(std::size(FAMILIES));
+        for (auto& item : ITEMS)
+            for (size_t f = 0; f < all.size(); f++)
+                if (in_family(item.id, FAMILIES[f])) {
+                    all[f].push_back(&item);
+                    break;
+                }
+        return all;
+    }();
+    std::vector<Collected> out;
+    for (size_t f = 0; f < members.size(); f++) {
+        Collected c{FAMILIES[f].name, {}, {}};
+        for (auto* item : members[f]) {
+            c.tally.all++;
+            if (have.count(item->id)) c.tally.done++;
+            else c.missing.push_back({item->id, *item->name ? item->name : FAMILIES[f].one + (" " + readable(strstr(item->id, FAMILIES[f].key) + strlen(FAMILIES[f].key)))});
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+const uint32_t MOST_COLLECTED = 4096;
+
+inline std::set<std::string> collected_ids() {
+    static const auto by_number = [] {
+        std::map<uint32_t, const char*> all;
+        for (auto& item : ITEMS) all[item.number] = item.id;
+        return all;
+    }();
+    std::set<std::string> have;
+    if (!cheats::alive(cheats::player)) return have;
+    for (uintptr_t inv : game::owned_inventories({cheats::player})) {
+        if (game::rdv<uintptr_t>(inv) != game::g.vt_inv[game::N_INV_CLASSES - 1]) continue;
+        auto list = game::rdv<cheats::EngineVector>(inv + COLLECTED_LIST);
+        if (!list.data || !list.size || list.size > MOST_COLLECTED) continue;
+        std::vector<uint64_t> all(list.size);
+        if (!game::rd((uintptr_t)list.data, all.data(), all.size() * sizeof(uint64_t))) continue;
+        for (uint64_t entry : all)
+            if (auto found = by_number.find((uint32_t)entry); found != by_number.end()) have.insert(found->second);
+    }
+    return have;
+}
+
+inline void refresh() {
+    Snapshot s;
+    if (manager_fn && cheats::alive(cheats::player)) s.quests = read_quests(manager_fn());
+    s.collected = collected_ids(), s.achievements = read_achievements(), s.read = true;
+    std::lock_guard<std::mutex> l(mx);
+    latest = std::move(s);
 }
 
 inline const ItemPlace* nearest_place(const std::string& id, const std::string& level, cheats::Vec3 me) {
@@ -298,6 +353,36 @@ template <class LevelOf> uintptr_t landing_for(uintptr_t quest, const std::vecto
     return 0;
 }
 
+struct Arrival { std::string id; int level = 0; DWORD since = 0, checked = 0; bool left = false, tracked = false; };
+inline Arrival arrival;
+const DWORD ARRIVAL_CHECK_MS = 1000, ARRIVAL_SETTLE_MS = 5000, ARRIVAL_GIVE_UP_MS = 180000, MARKER_WAIT_MS = 60000;
+const float CLOSE_ENOUGH = 40;
+
+inline void follow_arrival(DWORD now) {
+    if (arrival.id.empty() || now - arrival.checked < ARRIVAL_CHECK_MS) return;
+    arrival.checked = now;
+    if (now - arrival.since > ARRIVAL_GIVE_UP_MS) return void(arrival = {});
+    uintptr_t manager = manager_fn();
+    bool idle = game::rdv<int>(game::rdv<uintptr_t>(manager + SYNC) + SYNC_STATE) == SYNC_IDLE;
+    bool there = idle && cheats::alive(cheats::player) && game::rdv<int>(manager + LEVEL) == arrival.level;
+    if (!there) return void(arrival.left = true);
+    if (!arrival.left && now - arrival.since < ARRIVAL_SETTLE_MS) return;
+    if (!arrival.tracked) {
+        auto quests = read_quests(manager);
+        auto q = std::find_if(quests.begin(), quests.end(), [](const Quest& o) { return o.id == arrival.id; });
+        uintptr_t game_di = game::rdv<uintptr_t>(cheats::profile_root), goals = game_di ? game::rdv<uintptr_t>(game_di + teleport::GOAL_MANAGER) : 0;
+        if (q == quests.end() || q->state != ACTIVE || !goals) return;
+        track_fn(goals, q->at, track_reason);
+        cheats::logf_hook("missions: tracking %s, landed elsewhere %d", arrival.id.c_str(), landed_elsewhere);
+        arrival.tracked = true, arrival.since = now - ARRIVAL_GIVE_UP_MS + MARKER_WAIT_MS;
+        return;
+    }
+    cheats::Vec3 at, me = cheats::player_position();
+    if (landed_elsewhere && !teleport::tracked_location(me, at)) return;
+    if (landed_elsewhere && cheats::distance(me, at) > CLOSE_ENOUGH) teleport::land(at, true), cheats::teleport(at);
+    arrival = {};
+}
+
 inline std::string go_to_mission(const std::string& id) {
     if (!manager_fn || !go_fn || !phase_place_original || !cheats::alive(cheats::player)) return "Load into your game first";
     lobby::refresh_can_change();
@@ -312,8 +397,9 @@ inline std::string go_to_mission(const std::string& id) {
     int level = quest_level(q->at);
     if (!landing && level != game::rdv<int>(manager + LEVEL)) return "Travel to the map of this mission first";
     if (!back_up_saves()) return "Your save could not be backed up, nothing was changed";
-    starting_phase = phases[0], landing_phase = landing;
+    starting_phase = phases[0], landing_phase = landing, landed_elsewhere = false;
     if (!go_fn(manager, 0, phases[0], KEEP_OTHER_QUESTS, true, true)) return "The game refused to start this mission";
+    arrival = {id, level, GetTickCount()};
     cheats::logf_hook("missions: going to %s, state %d, map %d from %d, landing %s", id.c_str(), q->state, level, game::rdv<int>(manager + LEVEL),
         landing ? quest_id(game::rdv<uintptr_t>(landing + PHASE_QUEST)).c_str() : "none");
     return "Going to " + q->title;

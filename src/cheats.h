@@ -255,9 +255,10 @@ inline std::mutex modules_mx;
 inline std::vector<uintptr_t> enemy_modules;
 inline std::map<uintptr_t, bool> nest_modules;
 inline uintptr_t vt_nest_logic = 0;
-inline const char* THROWABLE_CLASSES[] = {"ThrowableObject", "ThrowableLiquid"};
-inline uintptr_t vt_throwable[2] = {};
-inline int throwable_control[2] = {-1, -1};
+inline const char* THROWABLE_CLASSES[] = {"ThrowableObject", "ThrowableLiquid", "Grenade"};
+const int THROWABLES = 3;
+inline uintptr_t vt_throwable[THROWABLES] = {};
+inline int throwable_control[THROWABLES] = {-1, -1, -1};
 const int AI_FIELDS = 0x2000;
 inline std::map<uintptr_t, int> stack_floor;
 inline std::map<uintptr_t, float> condition_floor;
@@ -460,7 +461,7 @@ inline void locate(uintptr_t base) {
     vt_quest_goals = game::find_vtable(base, "QuestGoals@Goals");
     vt_quest = game::find_vtable(base, "Quest@Quests");
     vt_nest_logic = game::find_vtable(base, "HiveBroodLogicModule");
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < THROWABLES; i++) {
         vt_throwable[i] = game::find_vtable(base, THROWABLE_CLASSES[i]);
         throwable_control[i] = vt_throwable[i] ? game::base_offset(base, vt_throwable[i], "IControlObject") : -1;
     }
@@ -2804,7 +2805,7 @@ inline void dodge_spits(bool lock, bool instant) {
     for (uint32_t i = 0; i < nearby.size && nearby.data; i++) {
         uintptr_t control = nearby.data[i];
         bool spit = false;
-        for (int c = 0; c < 2; c++) spit |= vt_throwable[c] && throwable_control[c] >= 0 && rdv<uintptr_t>(control - throwable_control[c]) == vt_throwable[c];
+        for (int c = 0; c < THROWABLES; c++) spit |= vt_throwable[c] && throwable_control[c] >= 0 && rdv<uintptr_t>(control - throwable_control[c]) == vt_throwable[c];
         Vec3 p;
         if (!spit || !position_of(control, &p)) continue;
         present.insert(control);

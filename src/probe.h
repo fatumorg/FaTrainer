@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include "aim.h"
 #include "cheats.h"
 #include "game.h"
 #include "input.h"
@@ -168,7 +169,6 @@ inline void watch_frame() {
     fflush(watch.out);
 }
 
-// Call breakpoints: int3 on the first byte, the handler logs the hit, puts the byte back for one single step and re-arms.
 struct Break { std::atomic<uintptr_t> at{0}; uint8_t original = 0; DWORD until = 0; std::atomic<int> hits{0}; };
 const int HIT_FRAMES = 8;
 const int HIT_XMM = 4, HIT_ARGS = 4, FIRST_STACK_ARG = 0x28;
@@ -616,6 +616,43 @@ inline std::string run(const std::string& line) {
         return out + "  set\n";
     }
 #endif
+    if (c == "quests") {
+        char part[64] = {};
+        int state = -1;
+        sscanf(p.s, "%d %63s", &state, part);
+        if (!progress::manager_fn) return out + "  no manager\n";
+        for (auto& q : progress::read_quests(progress::manager_fn()))
+            if ((state < 0 || q.state == state) && q.id.find(part) != std::string::npos)
+                snprintf(b, sizeof b, "  %llx %s [%s] state %d story %d level %d phases %zu\n", (unsigned long long)q.at, q.id.c_str(), q.title.c_str(), q.state, q.story, progress::quest_level(q.at), progress::phases_of(q.at).size()), out += b;
+        return out;
+    }
+    if (c == "phases") {
+        char id[96] = {};
+        sscanf(p.s, "%95s", id);
+        for (auto& q : progress::read_quests(progress::manager_fn()))
+            if (q.id == id)
+                for (uintptr_t at : progress::phases_of(q.at)) snprintf(b, sizeof b, "  %llx %s [%s] state %d place %d\n", (unsigned long long)at, game::class_name(at).c_str(), progress::quest_id(at).c_str(), rdv<int>(at + progress::QUEST_STATE), 0), out += b;
+        return out;
+    }
+    if (c == "dummy") {
+        cheats::Vec3 at{};
+        int hunter = 0;
+        bool on = sscanf(p.s, "%f %f %f %d", &at.x, &at.y, &at.z, &hunter) >= 3;
+        aim::dummy = {at, {}, hunter != 0, (uintptr_t)on};
+        return out + (on ? "  set\n" : "  off\n");
+    }
+    if (c == "go") {
+        char id[96] = {};
+        sscanf(p.s, "%95s", id);
+        return out + "  " + progress::go_to_mission(id) + "\n";
+    }
+    if (c == "collect") {
+        auto have = progress::collected_ids();
+        for (auto& f : progress::collected(have)) snprintf(b, sizeof b, "  %s %d/%d\n", f.name.c_str(), f.tally.done, f.tally.all), out += b;
+        if (!p.s || !*p.s) return out;
+        for (auto& id : have) out += "  " + id + "\n";
+        return out;
+    }
     if (c == "fg") {
         if (atoi(p.s)) SetForegroundWindow(g_hwnd);
         char line[96];
@@ -705,7 +742,6 @@ inline std::string run(const std::string& line) {
         return out + (p.ok && rd(a, &code, 1) ? set_break(a, seconds > 0 ? seconds : 60) : "  bad address\n");
     }
     if (c == "traps") {
-        // The spike search only takes models with these meshes (gamedll b0ae60), found like gamedll b0b090 does.
         const uintptr_t MODEL_RTTI = 0x1c92be0;
         const int MODEL_FROM_CONTROL = 0x18;
         struct TtlString { char* text; uint32_t size, capacity; };

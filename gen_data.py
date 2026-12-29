@@ -228,7 +228,7 @@ def stock(dw):
 
 
 def places(dw, ids):
-    name = re.compile(rb"m_EditorItemName.{3,12}?((?:ZZZZ_)?Collectable_[A-Za-z_]+?\d+[a-z]?)(?=[^A-Za-z0-9_])", re.S)
+    name = re.compile(rb"m_EditorItemName.{3,12}?([A-Za-z0-9_]*(?:Collectable|Craftplan)_[A-Za-z0-9_]+)", re.S)
     matrix, farthest = b"\xdf\x00\x30\x00\x00\x00", 600
     found = set()
     for pak in sorted(glob.glob(os.path.join(dw, "Data*.pak")) + glob.glob(dw + "_DLC*/Data*.pak")):
@@ -256,8 +256,8 @@ def main():
         return stock(sys.argv[2])
     dw = game_dw()
     with zipfile.ZipFile(os.path.join(dw, "Data0.pak")) as z:
-        ids = sorted(set(re.findall(r'Item\(\d+,\s*"([^"]+)"\)', z.read("data/scripts/inventory/validitemids.scr").decode("latin1"))),
-                     key=lambda s: s.encode())
+        numbers = {i: int(n) for n, i in re.findall(r'Item\((\d+),\s*"([^"]+)"\)', z.read("data/scripts/inventory/validitemids.scr").decode("latin1"))}
+        ids = sorted(numbers, key=lambda s: s.encode())
         stats = item_stats(z)
     with zipfile.ZipFile(os.path.join(dw, "DataEn.pak")) as z:
         all_texts = z.read("data/maps/common_texts_all.bin")
@@ -266,15 +266,15 @@ def main():
     for i in ids:
         st = stats.get(i, {})
         vals = ", ".join(c_float(st.get(k)) for k in STATS)
-        rows.append(f"  {{{c_str(i)}, {c_str(names.get(i, ''))}, {{{vals}}}, {'true' if st.get('melee') else 'false'}}}")
+        rows.append(f"  {{{c_str(i)}, {c_str(names.get(i, ''))}, {{{vals}}}, {'true' if st.get('melee') else 'false'}, {numbers[i]}}}")
     spots = places(dw, set(ids))
     enum = ", ".join(f"ST_{k}" for k in STATS)
     labels = ", ".join(c_str(k) for k in STATS)
     with open(os.path.join(HERE, "src/items.h"), "w") as f:
-        f.write("#pragma once\n#include <cmath>\n"
+        f.write("#pragma once\n#include <cmath>\n#include <cstdint>\n"
                 f"enum Stat {{ {enum}, ST_COUNT }};\n"
                 f"static const char* STAT_KEYS[ST_COUNT] = {{{labels}}};\n"
-                "struct ItemInfo { const char* id; const char* name; float st[ST_COUNT]; bool melee; };\n"
+                "struct ItemInfo { const char* id; const char* name; float st[ST_COUNT]; bool melee; uint32_t number; };\n"
                 "static const ItemInfo ITEMS[] = {\n" + ",\n".join(rows) + "\n};\n"
                 f"static const int ITEM_COUNT = {len(ids)};\n"
                 "struct ItemPlace { const char* id; const char* level; float x, y, z; };\n"
