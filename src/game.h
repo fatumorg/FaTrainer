@@ -352,7 +352,7 @@ struct State {
     uintptr_t vt_firearm_desc = 0, vt_equipment = 0, vt_prison_data = 0, vt_prison_sensor = 0, vt_rope = 0, vt_logical_player = 0, vt_logical_level = 0, vt_hud = 0, vt_mission_def = 0;
     uintptr_t vt_upgrade_desc = 0, vt_blueprint_desc = 0, context_ctor = 0, elemental_root = 0;
     int player_control = -1, human_control = -1, sensor_control = -1, sensor_rtti = -1;
-    std::vector<uintptr_t> wallets, players, equipment, prison_data, prison_sensors, ropes, logical_players, huds, mission_defs;
+    std::vector<uintptr_t> wallets, players, equipment, prison_data, prison_sensors, ropes, logical_players, mission_defs;
 #if !FATRAINER_VISUALS
     uintptr_t vt_chat_input = 0, vt_bozak_timer = 0;
     std::vector<uintptr_t> bozak_timers;
@@ -361,6 +361,7 @@ struct State {
     std::map<std::pair<uintptr_t, int>, float> stat_overrides;
     std::vector<Inventory> invs;
     std::map<std::string, uintptr_t> descs;
+    std::vector<uintptr_t> managers;
     std::set<uintptr_t> desc_vts;
     StatField stats[ST_COUNT];
     std::map<uintptr_t, StatField> class_stats[ST_COUNT];
@@ -709,6 +710,30 @@ inline bool resolve_classes(uintptr_t base) {
 
 const int PLAYER_CONTAINERS = 0x938, CONTAINER_COUNT = 5, CONTAINER_INVENTORIES = 0x40, CONTAINER_SLOTS = 10;
 
+inline std::map<std::string, uintptr_t> read_descs(const std::vector<uintptr_t>& managers, int name_off, std::vector<std::pair<uintptr_t, const ItemInfo*>>* list = nullptr) {
+    std::map<std::string, uintptr_t> descs;
+    for (auto m : managers) {
+        uintptr_t arr = rdv<uintptr_t>(m) == g.vt_manager ? rdv<uintptr_t>(m + 0x50) : 0;
+        uint32_t n = rdv<uint32_t>(m + 0x58);
+        if (!arr || n < 100 || n > 20000) continue;
+        for (uint32_t i = 0; i < n; i++) {
+            uintptr_t d = rdv<uintptr_t>(arr + i * 8);
+            if (auto info = str_at(rdv<uintptr_t>(d + name_off)))
+                if (descs.emplace(info->id, d).second && list) list->push_back({d, info});
+        }
+    }
+    return descs;
+}
+
+inline bool reload_descs() {
+    std::lock_guard<std::mutex> l(mx);
+    auto fresh = g.scanning ? std::map<std::string, uintptr_t>{} : read_descs(g.managers, g.desc_name);
+    if (fresh.empty() || fresh == g.descs) return false;
+    forget_moved_descs(fresh);
+    g.descs = std::move(fresh);
+    return true;
+}
+
 inline std::set<uintptr_t> owned_inventories(const std::vector<uintptr_t>& players) {
     std::set<uintptr_t> owned;
     for (uintptr_t p : players)
@@ -735,7 +760,6 @@ inline void refresh() {
         vts.push_back(g.vt_prison_sensor);
         vts.push_back(g.vt_rope);
         vts.push_back(g.vt_logical_player);
-        vts.push_back(g.vt_hud);
         vts.push_back(g.vt_mission_def);
 #if !FATRAINER_VISUALS
         vts.push_back(g.vt_chat_input);
@@ -794,19 +818,8 @@ inline void refresh() {
     });
 
     int name_off = rule.kind == 2 ? rule.o2 : 0x18;
-    std::map<std::string, uintptr_t> descs;
     std::vector<std::pair<uintptr_t, const ItemInfo*>> desc_list;
-    for (auto m : found[1]) {
-        uintptr_t arr = rdv<uintptr_t>(m + 0x50);
-        uint32_t n = rdv<uint32_t>(m + 0x58);
-        if (!arr || n < 100 || n > 20000) continue;
-        for (uint32_t i = 0; i < n; i++) {
-            uintptr_t d = rdv<uintptr_t>(arr + i * 8);
-            if (auto info = str_at(rdv<uintptr_t>(d + name_off))) {
-                if (descs.emplace(info->id, d).second) desc_list.push_back({d, info});
-            }
-        }
-    }
+    auto descs = read_descs(found[1], name_off, &desc_list);
     std::set<uintptr_t> desc_vts;
     for (auto& [d, info] : desc_list)
         if (uintptr_t vt = rdv<uintptr_t>(d); in_image(vt)) desc_vts.insert(vt);
@@ -827,14 +840,14 @@ inline void refresh() {
     g.prison_sensors = found[5 + N_INV_CLASSES];
     g.ropes = found[6 + N_INV_CLASSES];
     g.logical_players = found[7 + N_INV_CLASSES];
-    g.huds = found[8 + N_INV_CLASSES];
-    g.mission_defs = found[9 + N_INV_CLASSES];
+    g.mission_defs = found[8 + N_INV_CLASSES];
 #if !FATRAINER_VISUALS
-    g.chat_inputs = found[10 + N_INV_CLASSES];
-    g.bozak_timers = found[11 + N_INV_CLASSES];
+    g.chat_inputs = found[9 + N_INV_CLASSES];
+    g.bozak_timers = found[10 + N_INV_CLASSES];
 #endif
     g.wallets = wallets;
     g.invs = std::move(invs);
+    g.managers = found[1];
     forget_moved_descs(descs);
     g.descs = std::move(descs);
     g.desc_vts = std::move(desc_vts);

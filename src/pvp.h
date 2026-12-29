@@ -77,7 +77,7 @@ inline Event grab_event(int kind) {
 const char* const DODGE_BREAK_CALL = "8B 81 98 02 00 00 C1 E8 02 A8 01 75 05 E8 ? ? ? ?";
 const char* const FLAG_BREAK_CALL = "48 8B 89 88 0C 00 00 E8 ? ? ? ? 40 F6 C5 08";
 const int DODGE_BREAK_AT = 13, FLAG_BREAK_AT = 7;
-const int GRAB_OWNER = 0x250, GRAB_TARGET = 0x270, GRAB_KIND = 0x290, GRAB_STATE = 0x294, DODGED = 0x4b4, STATE_CAUGHT = 1, NET_OBJECT = 0x28;
+const int GRAB_OWNER = 0x250, GRAB_TARGET = 0x270, GRAB_KIND = 0x290, GRAB_STATE = 0x294, DODGED = 0x4b4, DODGE_READY = 0x4b3, STATE_CAUGHT = 1, NET_OBJECT = 0x28;
 using GrabBreakFn = void(__fastcall*)(uintptr_t controller);
 using SendNowFn = void (*)(uintptr_t net_object);
 
@@ -277,7 +277,8 @@ inline void measure_grab(uintptr_t controller, uintptr_t message, uintptr_t me) 
     detect::players[owner].sample(k, d);
 }
 
-const double DODGED_HOLD = 1.0, AGAIN_GAP = 0.6, CATCH_WINDOW = 0.2;
+const double DODGED_HOLD = 1.0, AGAIN_GAP = 0.6;
+const float DODGE_WINDOW = 0.25f, DODGE_FACING = 0.65f;
 inline double dodged_until = -1, tackled_again_at = -1;
 
 inline void send_state(uintptr_t player) {
@@ -299,13 +300,23 @@ inline void forget_dodged(uintptr_t me, double now) {
     if (uintptr_t own = me ? game::rdv<uintptr_t>(me + GRAB_CONTROLLER) : 0) *(uint8_t*)(own + DODGED) = 0;
 }
 
-inline bool break_tackle(uintptr_t me, double now, float reaction) {
+inline uintptr_t tackled_by(uintptr_t me) {
     uintptr_t own = me ? game::rdv<uintptr_t>(me + GRAB_CONTROLLER) : 0, hunter = own ? game::rdv<uintptr_t>(own + GRAB_OWNER) : 0;
-    if (!grab_break || !hunter || hunter == me || game::rdv<int>(own + GRAB_ID, -1) < 0 || game::rdv<int>(own + GRAB_KIND) != KIND_TACKLE ||
-        game::rdv<int>(own + GRAB_STATE) != STATE_CAUGHT || game::rdv<uint8_t>(own + DODGED) || game::rdv<float>(own + GRAB_TIME) < reaction)
-        return false;
-    uintptr_t theirs = game::rdv<uintptr_t>(hunter + GRAB_CONTROLLER);
-    if (!theirs) return false;
+    if (!hunter || hunter == me || game::rdv<int>(own + GRAB_ID, -1) < 0 || game::rdv<int>(own + GRAB_KIND) != KIND_TACKLE ||
+        game::rdv<int>(own + GRAB_STATE) != STATE_CAUGHT || game::rdv<uint8_t>(own + DODGED))
+        return 0;
+    return hunter;
+}
+
+inline bool game_lets_dodge(uintptr_t me, float facing) {
+    uintptr_t own = game::rdv<uintptr_t>(me + GRAB_CONTROLLER);
+    return game::rdv<uint8_t>(own + DODGE_READY) && game::rdv<float>(own + GRAB_TIME) < DODGE_WINDOW && facing > DODGE_FACING;
+}
+
+inline bool break_tackle(uintptr_t me, double now) {
+    uintptr_t hunter = tackled_by(me), own = hunter ? game::rdv<uintptr_t>(me + GRAB_CONTROLLER) : 0;
+    uintptr_t theirs = hunter ? game::rdv<uintptr_t>(hunter + GRAB_CONTROLLER) : 0;
+    if (!grab_break || !theirs) return false;
     *(uint8_t*)(own + DODGED) = 1;
     dodged_until = now + DODGED_HOLD;
     grab_break(theirs);
@@ -372,8 +383,21 @@ inline void aim_angles(cheats::Vec3 eye, cheats::Vec3 target, float& yaw, float&
 
 inline double reaction(bool instant) { return cheats::reaction_time(instant); }
 
+const double FORGET_ATTACK = 0.5;
+struct Notice { double react_at = -1, last = -1; };
+inline std::map<std::pair<uintptr_t, int>, Notice> notices;
+
+inline bool noticed(uintptr_t who, int attack, bool seen, double now, bool instant) {
+    if (instant) return true;
+    Notice& n = notices[{who, attack}];
+    if (now - n.last > FORGET_ATTACK) n = {};
+    n.last = now;
+    if (n.react_at < 0 && seen) n.react_at = now + reaction(false);
+    return n.react_at >= 0 && now >= n.react_at;
+}
+
 const float TACKLE_REACH = 9, TACKLE_SPEED = 11, TACKLE_HEIGHT = 2.5f, POUND_REACH = 9, POUND_FALL = 8, POUND_ABOVE = 1.5f;
-const double AIM_SECONDS = 1.0, TRACK_GAP = 0.25;
+const double AIM_SECONDS = 1.0, TRACK_GAP = 0.25, TURN_BEFORE_UV = 0.12;
 const DWORD STEP_MS = 280, FLASHLIGHT_PRESS_MS = 80;
 const float POUNCE_REACH = 30, POUNCE_SPEED = 14, POUNCE_RISE = 0.5f;
 const BYTE FLASHLIGHT_KEY = 0x14;
@@ -395,7 +419,8 @@ inline void flash_uv() {
 const float AIM_GAIN = 0.5f, AIM_COUNTS_PER_RADIAN = 440, AIM_MAX_COUNTS = 120;
 struct Track { cheats::Vec3 at{NAN, NAN, NAN}, v{}; double when = -1; };
 inline std::map<uintptr_t, Track> tracks;
-inline double aim_until = -1, uv_at = -1;
+const float HUMAN_TURN = 10, LONGEST_FRAME = 0.05f;
+inline double aim_until = -1, uv_at = -1, felt_at = -1;
 inline uintptr_t aim_at = 0;
 
 inline cheats::Vec3 forward_of(const float m[16]) {
@@ -407,22 +432,21 @@ inline void schedule_step(const float m[16], cheats::Vec3 away, cheats::Vec3 fli
     using namespace cheats;
     if (pending_dodge.key || now < dodge_free_at) return;
     BYTE key = dodge_key(m, away, flight);
-    double r = reaction(config::cfg.pvp.instant);
     logf_hook("dodge: %s from %.1f m, %s", what, distance, key ? key_name(key) : "no free direction");
-    if (key) pending_dodge = {key, now + r, STEP_MS};
+    if (key) pending_dodge = {key, now, STEP_MS};
 }
 
 struct Turn { float x, y; };
 
-inline Turn turn_counts(cheats::Vec3 view, cheats::Vec3 want, float gain) {
+inline Turn turn_counts(cheats::Vec3 view, cheats::Vec3 want, float gain, float most = AIM_MAX_COUNTS) {
     float yaw, pitch, want_yaw, want_pitch, k = AIM_COUNTS_PER_RADIAN * gain;
     aim_angles({0, 0, 0}, view, yaw, pitch), aim_angles({0, 0, 0}, want, want_yaw, want_pitch);
-    return {std::clamp(std::remainder(yaw - want_yaw, 2 * 3.14159265f) * k, -AIM_MAX_COUNTS, AIM_MAX_COUNTS), std::clamp((pitch - want_pitch) * k, -AIM_MAX_COUNTS, AIM_MAX_COUNTS)};
+    return {std::clamp(std::remainder(yaw - want_yaw, 2 * 3.14159265f) * k, -most, most), std::clamp((pitch - want_pitch) * k, -most, most)};
 }
 
-inline void steer(cheats::Vec3 view, cheats::Vec3 want, float gain = AIM_GAIN) {
+inline void steer(cheats::Vec3 view, cheats::Vec3 want, float gain = AIM_GAIN, float most = AIM_MAX_COUNTS) {
     static Turn left{};
-    Turn t = turn_counts(view, want, gain);
+    Turn t = turn_counts(view, want, gain, most);
     left.x += t.x, left.y += t.y;
     long dx = std::lround(left.x), dy = std::lround(left.y);
     left.x -= dx, left.y -= dy;
@@ -436,11 +460,19 @@ inline void auto_evade() {
     if (uv) track_flashlight();
     if (!tackle && !pound && !uv) return;
     double now = now_seconds();
-    if (tackle && side == SIDE_SURVIVOR && break_tackle(local_object(), now, std::min((float)reaction(config::cfg.pvp.instant), (float)CATCH_WINDOW)))
-        logf_hook("dodge: broke the hunter's tackle off");
+    bool instant = config::cfg.pvp.instant;
     float m[16];
     Vec3 eye;
-    if (side != SIDE_SURVIVOR || !view_matrix(m, &eye) || !std::isfinite(eye.x)) return;
+    bool view = side == SIDE_SURVIVOR && view_matrix(m, &eye) && std::isfinite(eye.x);
+    uintptr_t me = local_object();
+    if (uintptr_t by = tackle && side == SIDE_SURVIVOR ? tackled_by(me) : 0) {
+        Vec3 at;
+        bool found = view && game::g.player_control >= 0 && position_of(by + game::g.player_control, &at);
+        if (found) at.y += BODY_HEIGHT * 0.6f;
+        bool reacted = noticed(by, config::EVADE_TACKLE, found && in_sight(m, eye, at), now, instant);
+        if ((instant || (reacted && found && game_lets_dodge(me, facing(m, eye, at)))) && break_tackle(me, now)) logf_hook("dodge: broke the hunter's tackle off");
+    }
+    if (!view) return;
     run_pending_dodge(now);
     std::vector<EspTarget> players;
     {
@@ -460,27 +492,32 @@ inline void auto_evade() {
         next[t.p] = tr;
         float dx = feet.x - t.feet.x, dz = feet.z - t.feet.z, flat = std::sqrt(dx * dx + dz * dz), dy = t.feet.y - feet.y;
         if (flat < 1e-3f) continue;
+        auto react = [&](int attack) { return noticed(t.p, attack, in_sight(m, eye, {t.feet.x, t.feet.y + BODY_HEIGHT * 0.6f, t.feet.z}), now, instant); };
         float closing = (tr.v.x * dx + tr.v.z * dz) / flat;
-        if (tackle && flat < TACKLE_REACH && std::fabs(dy) < TACKLE_HEIGHT && closing > TACKLE_SPEED) {
+        if (tackle && flat < TACKLE_REACH && std::fabs(dy) < TACKLE_HEIGHT && closing > TACKLE_SPEED && react(config::EVADE_TACKLE)) {
             float along = (dx * tr.v.x + dz * tr.v.z) / std::max(1e-3f, tr.v.x * tr.v.x + tr.v.z * tr.v.z);
             schedule_step(m, {dx - tr.v.x * along, 0, dz - tr.v.z * along}, tr.v, now, "tackle", flat);
         }
-        if (pound && flat < POUND_REACH && dy > POUND_ABOVE && tr.v.y < -POUND_FALL) schedule_step(m, {dx, 0, dz}, tr.v, now, "ground pound", flat);
-        if (uv && now >= aim_until && flat < POUNCE_REACH && closing > POUNCE_SPEED && tr.v.y > -POUND_FALL && dy > -POUNCE_RISE) {
-            aim_at = t.p, aim_until = now + AIM_SECONDS, uv_at = now + reaction(config::cfg.pvp.instant);
+        if (pound && flat < POUND_REACH && dy > POUND_ABOVE && tr.v.y < -POUND_FALL && react(config::EVADE_POUND)) schedule_step(m, {dx, 0, dz}, tr.v, now, "ground pound", flat);
+        if (uv && now >= aim_until && flat < POUNCE_REACH && closing > POUNCE_SPEED && tr.v.y > -POUND_FALL && dy > -POUNCE_RISE && react(config::EVADE_POUNCE)) {
+            aim_at = t.p, aim_until = now + AIM_SECONDS, uv_at = now + (instant ? 0 : TURN_BEFORE_UV);
             logf_hook("dodge: hunter %.1f m away flies at you at %.1f m/s, turning to the hunter and turning UV on", flat, closing);
         }
     }
     tracks.swap(next);
     double at = pounced_at.exchange(-1);
-    if (uv && at >= 0 && now >= aim_until) {
-        aim_at = pouncer, aim_until = now + AIM_SECONDS, uv_at = now + reaction(config::cfg.pvp.instant);
+    if (uv && at >= 0) felt_at = now + reaction(instant);
+    if (felt_at >= 0 && now >= felt_at && now >= aim_until) {
+        aim_at = pouncer, aim_until = now + AIM_SECONDS, uv_at = now + (instant ? 0 : TURN_BEFORE_UV);
         logf_hook("dodge: pounce on you, turning to the hunter and turning UV on");
     }
+    if (now >= felt_at) felt_at = -1;
+    static double turned_at = -1;
+    float frame = std::min((float)(now - std::exchange(turned_at, now)), LONGEST_FRAME);
     if (now < aim_until) {
         auto t = std::find_if(players.begin(), players.end(), [&](const EspTarget& e) { return e.p == aim_at; });
         if (t == players.end()) t = std::min_element(players.begin(), players.end(), [](const EspTarget& a, const EspTarget& b) { return a.hunter > b.hunter || (a.hunter == b.hunter && a.distance < b.distance); });
-        if (t != players.end() && (t->hunter || t->p == aim_at)) steer(forward_of(m), {t->feet.x - eye.x, t->feet.y + BODY_HEIGHT * 0.6f - eye.y, t->feet.z - eye.z});
+        if (t != players.end() && (t->hunter || t->p == aim_at)) steer(forward_of(m), {t->feet.x - eye.x, t->feet.y + BODY_HEIGHT * 0.6f - eye.y, t->feet.z - eye.z}, AIM_GAIN, instant ? AIM_MAX_COUNTS : HUMAN_TURN * AIM_COUNTS_PER_RADIAN * frame);
     }
     if (uv_at >= 0 && now >= uv_at) uv_at = -1, flash_uv();
 }

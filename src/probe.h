@@ -486,6 +486,17 @@ inline std::string run(const std::string& line) {
                  (unsigned long long)rdv<uint64_t>(d + game::BLUEPRINT_MASKS + 8));
         return out + b;
     }
+    if (c == "uv") {
+        snprintf(b, sizeof b, "  %zu lights, lost %d, scanning %d\n", visuals::uv_originals.size(), (int)visuals::uv_lost, (int)game::g.scanning);
+        out += b;
+        for (auto& [desc, o] : visuals::uv_originals) {
+            float v[3] = {};
+            game::rd(desc + visuals::FLASH_COLORS[0], v, sizeof v);
+            snprintf(b, sizeof b, "  %s %.0f %.0f %.0f, held by the game %d\n", o.item->id, v[0], v[1], v[2], (int)game::holds_item(desc, o.item));
+            out += b;
+        }
+        return out;
+    }
     if (c == "rescan") {
         game::refresh();
         return out + "  " + game::g.status + "\n";
@@ -502,7 +513,12 @@ inline std::string run(const std::string& line) {
         return out + "  switched\n";
     }
     if (c == "weapons") {
-        for (auto& w : loadout::weapons(cheats::player)) snprintf(b, sizeof b, "  place %d index %d sort %d loaded %d %s\n", w.place, w.index, w.sort, w.loaded, w.item ? game::str_at(rdv<uintptr_t>(rdv<uintptr_t>(w.item + cheats::ITEM_DESC) + game::g.desc_name))->id : "-"), out += b;
+        auto name = [](uintptr_t item) -> const char* {
+            uintptr_t d = item ? rdv<uintptr_t>(item + cheats::ITEM_DESC) : 0;
+            auto* info = d && game::g.desc_name >= 0 ? game::str_at(rdv<uintptr_t>(d + game::g.desc_name)) : nullptr;
+            return info ? info->id : "-";
+        };
+        for (auto& w : loadout::weapons(cheats::player)) snprintf(b, sizeof b, "  place %d index %d sort %d loaded %d %s\n", w.place, w.index, w.sort, w.loaded, name(w.item)), out += b;
         snprintf(b, sizeof b, "  held %d last %d\n", loadout::held_slot(cheats::player), loadout::last_slot);
         return out + b;
     }
@@ -655,11 +671,47 @@ inline std::string run(const std::string& line) {
                 for (uintptr_t at : progress::phases_of(q.at)) snprintf(b, sizeof b, "  %llx %s [%s] state %d objective %d\n", (unsigned long long)at, game::class_name(at).c_str(), progress::quest_id(at).c_str(), rdv<int>(at + progress::QUEST_STATE), rdv<uintptr_t>(at + progress::PHASE_OBJECTIVE) != 0), out += b;
         return out;
     }
+    if (c == "pics") {
+        int shown = 0;
+        for (auto& f : textures::list_pictures(true)) {
+            textures::Place at;
+            if (f.name.find(p.s) == std::string::npos || !textures::place_of(f, at) || shown++ > 60) continue;
+            snprintf(b, sizeof b, "  %s [%s] at %d,%d size %dx%d\n", f.name.c_str(), textures::name_at(rdv<uintptr_t>(f.at + 0x20)).c_str(), at.x, at.y, at.w, at.h), out += b;
+        }
+        return out;
+    }
+    if (c == "picsave") {
+        for (auto& f : textures::list_pictures(true))
+            if (f.name == p.s) out += textures::save_png(std::string("fatrainer_pic_") + p.s + ".png", textures::read_picture(f)) ? "  saved\n" : "  not saved\n";
+        return out;
+    }
+    if (c == "screens") {
+        if (*p.s) config::cfg.custom_textures = atoi(p.s) != 0, textures::load_customs();
+        LARGE_INTEGER hz, a0, a1;
+        QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&a0);
+        auto all = visuals::live_screens();
+        QueryPerformanceCounter(&a1);
+        snprintf(b, sizeof b, "  %zu screens in %.2f ms, hud %llx, %zu trees, %zu pictures, %zu mine, %zu sheets\n", all.size(), (a1.QuadPart - a0.QuadPart) * 1000.0 / hz.QuadPart, (unsigned long long)visuals::hud_root,
+                 textures::hud_trees().size(), textures::list_pictures(true).size(), textures::customs.size(), textures::sheets.size()), out += b;
+        int placed = 0, legend = 0;
+        for (auto& f : textures::list_pictures(true)) {
+            textures::Place at;
+            bool ok = textures::place_of(f, at);
+            placed += ok;
+            if (f.name.find("legend_") == std::string::npos || legend++ > 40) continue;
+            snprintf(b, sizeof b, "  %s [%s] %s sheet %llx %dx%d at %d,%d size %dx%d\n", f.name.c_str(), textures::name_at(rdv<uintptr_t>(f.at + 0x20)).c_str(), ok ? "placed" : "not placed", (unsigned long long)at.texture, at.sheet_w, at.sheet_h, at.x, at.y, at.w, at.h), out += b;
+        }
+        snprintf(b, sizeof b, "  %d placed\n", placed), out += b;
+        for (auto& f : textures::list_pictures(false))
+            if (f.name.find("menu") != std::string::npos || f.name.find("hud") != std::string::npos) snprintf(b, sizeof b, "  texture %s %llx\n", f.name.c_str(), (unsigned long long)f.at), out += b;
+        return out;
+    }
     if (c == "dummy") {
         cheats::Vec3 at{};
         int hunter = 0;
-        bool on = sscanf(p.s, "%f %f %f %d", &at.x, &at.y, &at.z, &hunter) >= 3;
-        aim::dummy = {at, {}, hunter ? config::AIM_HUNTER : config::AIM_SURVIVORS, (uintptr_t)on};
+        cheats::Vec3 v{};
+        bool on = sscanf(p.s, "%f %f %f %d %f %f %f", &at.x, &at.y, &at.z, &hunter, &v.x, &v.y, &v.z) >= 3;
+        aim::dummy = {at, v, hunter ? config::AIM_HUNTER : config::AIM_SURVIVORS, (uintptr_t)on};
         return out + (on ? "  set\n" : "  off\n");
     }
     if (c == "go") {

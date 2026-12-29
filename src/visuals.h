@@ -885,6 +885,17 @@ inline void(__fastcall* set_raw_text)(uintptr_t wrapper, const TtlText* text) = 
 inline std::vector<uintptr_t> engine_text_vtables;
 const int TEXT_RAW = 0x3d8;
 
+struct ObjectList { uintptr_t* data; uint32_t size, capacity; };
+inline bool(__fastcall* list_objects)(ObjectList* out, const void* cls) = nullptr;
+inline const void*(__fastcall* screen_class)() = nullptr;
+
+inline std::vector<uintptr_t> live_screens() {
+    static ObjectList found{};
+    if (!list_objects || !screen_class) return {};
+    list_objects(&found, screen_class());
+    return std::vector<uintptr_t>(found.data, found.data + found.size);
+}
+
 inline bool relocalize_text(uintptr_t engine_text) {
     uintptr_t vt = rdv<uintptr_t>(engine_text);
     if (!set_raw_text || !vt || std::find(engine_text_vtables.begin(), engine_text_vtables.end(), vt) == engine_text_vtables.end()) return false;
@@ -915,17 +926,17 @@ inline bool locate_engine(HMODULE engine) {
     ui.set_visible = (decltype(ui.set_visible))get("?SetVisible@IUIElement@@QEAAX_N@Z");
     ui.name_of = engine_name_of, ui.kind_of = engine_kind_of, ui.vtable_of = engine_vtable_of, ui.text_alpha = engine_text_alpha;
     set_raw_text = (decltype(set_raw_text))get("?SetText@IUIText@@UEAAXAEBV?$string_base@D@ttl@@@Z");
+    list_objects = (decltype(list_objects))get("?FindAllGuiObjects@IUIManager@@SA_NAEAV?$vectorm@$0EN@PEAVIObject@gui@@@ttl@@PEBVCRTTI@@@Z");
+    screen_class = (decltype(screen_class))get("?GetNativeClass@IUIScreen@@SAPEBVCRTTI@@XZ");
     engine_text_vtables.clear();
     for (const char* cls : {"CUIText", "CUITextPresenter", "CUIProgressText"})
         if (uintptr_t vt = game::find_vtable((uintptr_t)engine, cls)) engine_text_vtables.push_back(vt);
-    return ui.children_count && ui.child && ui.get_color && ui.set_color && ui.get_text_color && ui.set_text_color;
+    return list_objects && screen_class && ui.children_count && ui.child && ui.get_color && ui.set_color && ui.get_text_color && ui.set_text_color;
 }
 
 inline void locate(uintptr_t gamedll) {
     hud_element_offset = game::g.vt_hud ? game::base_offset(gamedll, game::g.vt_hud, "IUIElement") : -1;
 }
-
-inline bool hud_wanted = false;
 
 inline bool hud_colors_on() {
     if (config::cfg.hud_tint.on) return true;
@@ -1007,18 +1018,24 @@ inline bool looks_missing() {
         std::lock_guard<std::mutex> l(game::mx);
         descs_missing = game::g.descs.empty() || uv_lost;
     }
-    return (hud_colors_on() && !hud_found()) || (config::cfg.uv.on && descs_missing);
+    return config::cfg.uv.on && descs_missing;
+}
+
+inline void find_uv_again(void (*logf)(const char*, ...)) {
+    const DWORD LOOK_MS = 250;
+    static DWORD looked_at = 0, lost_at = 0;
+    if (!looks_missing()) return void(lost_at = 0);
+    DWORD now = GetTickCount();
+    if (!lost_at) lost_at = now;
+    if (now - looked_at < LOOK_MS) return;
+    looked_at = now;
+    if (game::reload_descs()) logf("uv light: items read again %lu ms after they moved", (unsigned long)(now - lost_at));
 }
 
 inline uintptr_t live_hud_root() {
-    std::vector<uintptr_t> screens;
-    {
-        std::lock_guard<std::mutex> l(game::mx);
-        screens = game::g.huds;
-    }
     uintptr_t best = 0;
     int most = 0;
-    for (uintptr_t s : screens) {
+    for (uintptr_t s : live_screens()) {
         if (hud_element_offset < 0 || rdv<uintptr_t>(s) != game::g.vt_hud || !rdv<uintptr_t>(s + hud_element_offset + UI_ENGINE_OBJECT) || !ui_alive(s + hud_element_offset)) continue;
         int n = ui.children_count(s + hud_element_offset);
         if (n > most) most = n, best = s + hud_element_offset;
@@ -1033,11 +1050,13 @@ inline bool colored_texts() {
 }
 
 inline void keep_hud(void (*log)(const char*, ...)) {
+    const DWORD LOOK_MS = 250, RECHECK_MS = 1000;
     static bool was_on = false;
-    static DWORD walked_at = 0;
-    bool colors = hud_colors_on(), on = colors || colored_texts() || config::cfg.crosshair.on || config::cfg.rope.on || hud_wanted;
+    static DWORD walked_at = 0, looked_at = 0;
+    bool colors = hud_colors_on(), on = colors || colored_texts() || config::cfg.crosshair.on || config::cfg.rope.on;
     if ((!on && !was_on) || !ui.children_count) return;
-    if (!hud_root || rdv<uintptr_t>(hud_root) != hud_root_vtable) {
+    if (GetTickCount() - looked_at > (hud_root ? RECHECK_MS : LOOK_MS) || (hud_root && rdv<uintptr_t>(hud_root) != hud_root_vtable)) {
+        looked_at = GetTickCount();
         uintptr_t root = live_hud_root();
         if (root != hud_root || !hud_found()) {
             find_hud(root);

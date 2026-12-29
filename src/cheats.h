@@ -111,6 +111,7 @@ inline Cheat CHEATS[] = {
     {"spit_aim", "Spit aimbot", "Aims your Night Hunter spits at survivors.", {}, {}},
     {"throw_aim", "Throw aimbot", "Aims the weapons, grenades, stars and other items you throw at the enemies picked on the Aimbot page.", {}, {}},
     {"crossbow_swap", "Auto-switch crossbows", "After each shot it swaps your crossbow for another one from your slots or backpack, a loaded one first.", {}, {}},
+    {"boomerang", "Boomerang weapons", "Weapons, stars and axes you throw fly back to you after the hit, and a weapon goes back into its slot.", {}, {}},
     {"anti_afk", "Anti-AFK", "Be The Zombie matches you host no longer end with Humans were inactive, however long the humans idle.", {}, {}},
     {"nests_loop", "Auto-Destroy Nests loop", "Keeps destroying the Night Hunter's nests, one every half second, until none is left.", {}, {}},
     {"one_hit_hunter", "One hit kill on the Night Hunter", "The Night Hunter drops to 1 health in your game, so your next hit kills him. Does not work in a real match.",
@@ -1973,8 +1974,15 @@ using EngineGetterFn = uintptr_t (*)(uintptr_t);
 inline EngineGetterFn active_level = nullptr, view_camera = nullptr, object_level = nullptr;
 const size_t GS_LEVEL = 0x20;
 
+const int SCENE_NODE = 0x48, SCENE_LEVEL = 0xa8;
+
+inline bool placed_in_level(uintptr_t object) {
+    uintptr_t scene = rdv<uintptr_t>(object + GS_LEVEL), node, level;
+    return scene && rd(scene + SCENE_NODE, &node, sizeof node) && (!node || rd(node + SCENE_LEVEL, &level, sizeof level));
+}
+
 inline uintptr_t current_level() {
-    if (object_level && player && rdv<uintptr_t>(player) == g.vt_player && rdv<uintptr_t>(player + GS_LEVEL)) return object_level(player);
+    if (object_level && player && rdv<uintptr_t>(player) == g.vt_player && placed_in_level(player)) return object_level(player);
     uintptr_t game_object = profile_root ? rdv<uintptr_t>(profile_root) : 0;
     return game_object && active_level ? active_level(game_object) : 0;
 }
@@ -2072,6 +2080,24 @@ inline bool terrain_below(Vec3 at, float* y) {
 }
 
 inline float distance(Vec3 a, Vec3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
+
+const float LINE_SLACK = 0.7f, SIGHT_COS = 0.5f;
+
+inline bool clear_line(Vec3 from, Vec3 at) {
+    if (!raytrace || !alive(player)) return true;
+    Vec3 to = at;
+    if (!raytrace(player, RAY_SOLID, nullptr, &from, &to, 0, g.player_control >= 0 ? player + g.player_control : 0, 0, 0, 0)) return true;
+    return distance(to, at) < LINE_SLACK;
+}
+
+inline float facing(const float m[16], Vec3 eye, Vec3 at) {
+    Vec3 f{m[12], m[13], m[14]}, d{at.x - eye.x, at.y - eye.y, at.z - eye.z};
+    float size = distance(f, {}) * distance(d, {});
+    return size > 1e-6f ? (f.x * d.x + f.y * d.y + f.z * d.z) / size : 1;
+}
+
+inline bool in_sight(const float m[16], Vec3 eye, Vec3 at) { return facing(m, eye, at) > SIGHT_COS && clear_line(eye, at); }
+
 
 const int RANK_TITLES = 11, RANK_WINS_PER_TITLE = 3;
 const float RANK_TITLE_GROWTH = 1.3f;
@@ -2577,7 +2603,7 @@ inline void track_players() {
 const float DODGE_SCAN_RADIUS = 40, DODGE_MIN_SPEED = 8, DODGE_HIT_RADIUS = 1.2f, DODGE_HORIZON = 1.2f, DODGE_STEP = 0.01f;
 const float GRAVITY = 9.81f, BODY_HEIGHT = 1.7f, MAX_OWN_SPEED = 30, MIN_DODGE_SCORE = 0.3f;
 const double VELOCITY_WINDOW = 0.12, MIN_VELOCITY_SPAN = 0.03, DODGE_GAP = 0.25, STALE_DODGE = 0.3;
-const double REACTION_MIN = 0.12, REACTION_SPREAD = 0.12, LEAST_MOVE_TIME = 0.08;
+const double REACTION_MIN = 0.20, REACTION_SPREAD = 0.15, LEAST_MOVE_TIME = 0.08;
 const DWORD HOLD_MIN_MS = 220, HOLD_SPREAD_MS = 160;
 const BYTE KEY_FORWARD = DIK_W, KEY_BACK = DIK_S, KEY_LEFT = DIK_A, KEY_RIGHT = DIK_D;
 
@@ -2831,6 +2857,7 @@ inline void dodge_spits(bool lock, bool instant) {
             logf_hook("dodge: spit %.1f m away would pass %.2f m from you in %.2f s, lifted off its path", distance(eye, p), hit.miss, hit.when);
             continue;
         }
+        if (!instant && !in_sight(m, eye, p)) continue;
         f.handled = true;
         double reaction = reaction_time(instant);
         const char* skipped = hit.when < reaction + LEAST_MOVE_TIME ? "too close to react"

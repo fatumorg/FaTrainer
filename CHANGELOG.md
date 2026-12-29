@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.0 b35
+
+Lobby Update
+
+- New: Boomerang on the Combat page. A melee weapon you throw comes back into your hand after it hits something or flies far enough.
+- New: Follow the target on the Aimbot page, for spits and throwing. What you throw turns in the air and keeps following the target, also when it moves or leaves the aim FOV. It works with Silent aim.
+- Fixed: Spit aimbot lost its target when it left the aim FOV before the spit was in the air. Throws also ignored the target when they started without a position.
+- Fixed: Human evades were faster than a person can be. They now react after 0.20 to 0.35 seconds, only to attacks you can see, and break a tackle off only when the game itself would allow it: in the first 0.25 seconds, while you face the hunter.
+- Fixed: Custom textures did not change the legend level pictures. Below the rank that unlocks legend levels the game shows lock_emblem instead, so that picture is listed next to them now.
+- Fixed: HUD and UV light colors came back late after loading another map.
+- Fixed: a crash that could happen while a save was loading.
+- This is a beta build. The legend level picture, the colors after changing maps, Boomerang and Follow the target for throwing were checked in a running game in single player, Follow the target on zombies and test targets. Spits and the Human evades were only checked by the self test, not against another player.
+
 ## 3.0 b34
 
 Lobby Update

@@ -150,26 +150,25 @@ inline std::string emblem_levels(const std::string& name) {
 inline bool textures_card() {
     using textures::Found;
     static std::vector<Found> list;
-    static uintptr_t tree = 0;
+    static std::vector<uintptr_t> trees;
     static int source = 0, listed = -1;
     static char filter[64] = "legend_";
     auto& on = config::cfg.custom_textures;
     begin_card("custom_textures", "CUSTOM TEXTURES");
     ImGui::PushID("custom_textures");
-    textures::watch();
     bool changed = switch_row("Custom textures", "Replaces the game's pictures with your own. Only you see them.", on);
     static const char* SOURCES[] = {"HUD and menus", "Game world"};
     segmented("source", SOURCES, 2, source, ImGui::GetContentRegionAvail().x);
     if (source == 0) {
         struct Quick { const char* label; const char* text; };
-        static const Quick QUICK[] = {{"Legend level", "legend_"}, {"Health", "health"}, {"Bars", "bar"}, {"Reticles", "crosshair"}, {"All", ""}};
+        static const Quick QUICK[] = {{"Legend level", "emblem"}, {"Health", "health"}, {"Bars", "bar"}, {"Reticles", "crosshair"}, {"All", ""}};
         for (auto& q : QUICK)
             if (flowing_chip(q.label, !strcmp(filter, q.text), &q == QUICK)) snprintf(filter, sizeof filter, "%s", q.text);
     }
     search_box("##find", "Search pictures...", filter, sizeof filter);
-    uintptr_t now = textures::hud_tree();
-    bool refresh = source != listed || (source == 0 && now != tree);
-    if (refresh) list = textures::list_pictures(source == 0), listed = source, tree = now;
+    std::vector<uintptr_t> now = textures::hud_trees();
+    bool refresh = source != listed || (source == 0 && now != trees);
+    if (refresh) list = textures::list_pictures(source == 0), listed = source, trees = now;
     std::string find = filter;
     for (char& c : find) c = (char)tolower((unsigned char)c);
     std::vector<const Found*> hits;
@@ -190,7 +189,7 @@ inline bool textures_card() {
             if (mine) ImGui::PopStyleColor();
         }
     ImGui::EndChild();
-    if (list.empty()) note("Load into the game to see its pictures.");
+    if (list.empty()) note("The game has not loaded its pictures yet.");
     if (ImGui::Button("Refresh")) listed = -1;
     ImGui::SameLine(0, S(8));
     if (ImGui::Button("Reload my PNG files")) {

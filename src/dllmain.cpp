@@ -21,6 +21,7 @@
 #include "pvp.h"
 #include "aim.h"
 #include "loadout.h"
+#include "boomerang.h"
 #include "dlc.h"
 #include "../installer/logic.h"
 #if !FATRAINER_VISUALS
@@ -452,6 +453,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (g_ready && !g_open) pvp::auto_evade();
     if (g_ready && aim::wanted()) aim::track(!g_open);
     if (g_ready) loadout::track(!g_open);
+    if (g_ready) boomerang::track();
     if (g_ready) progress::auto_collect();
     if (g_ready) pvp::auto_kill();
     if (g_ready) lobby::apply_pvp();
@@ -472,6 +474,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
         if (!tried) tried = true, logf("announce: %s", announce::install(FATRAINER_VERSION, FATRAINER_EDITION_KEY, logf) ? "ready" : "EOS lobby calls not found");
     }
     if (g_ready) visuals::spin_rainbows(GetTickCount64() / 1000.0);
+    if (g_ready) visuals::find_uv_again(logf);
     if (g_ready) visuals::keep_hud(logf);
     if (g_ready) textures::keep();
     bool previewing = g_ready && menu::previewing();
@@ -818,6 +821,7 @@ static void main_thread() {
     bool spikes_hooked = pvp::install();
     logf("aim hooks: %s", aim::install((uintptr_t)gamedll) ? "ok" : "not found");
     logf("weapon slots: %s", loadout::install((uintptr_t)gamedll) ? "ok" : "not found");
+    boomerang::install();
     logf("missions: %s", progress::locate((uintptr_t)gamedll) ? "ok" : "not found");
     auto hook_state = [](bool hooked, uintptr_t fn) { return hooked ? "hooked" : fn ? "unexpected code" : "not found"; };
     logf("pvp hooks: %s (spike start %s, spike search %s, slow motion %s, grabs %s, knock-backs %s)", spikes_hooked ? "ok" : "incomplete",

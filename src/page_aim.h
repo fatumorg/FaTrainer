@@ -87,6 +87,12 @@ inline void aim_page() {
     aim_slider("Max distance", a.range, config::AIM_RANGE_MIN, config::AIM_RANGE_MAX, "%.0f m");
     aim_switch("Visible only", "Skips targets behind walls.", a.visible);
     aim_switch("Lead moving targets", "Aims ahead of targets that move.", a.lead);
+    if (spit || thrown) {
+        ImGui::BeginDisabled(!a.silent);
+        aim_switch("Follow the target", spit ? "Your spit turns in the air and keeps following the target, also outside the aim FOV." : "What you throw turns in the air and keeps following the target, also outside the aim FOV.", a.homing);
+        ImGui::EndDisabled();
+        if (!a.silent) note("Follow the target works with Silent aim only.");
+    }
     end_card();
     begin_card("aimtargets", "TARGETS");
     label("Hitboxes");

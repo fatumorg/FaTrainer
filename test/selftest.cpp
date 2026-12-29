@@ -1208,6 +1208,50 @@ int main(int argc, char** argv) {
             aim::targets[0].clear();
         }
         cheats::local_player_root = saved_root;
+        {
+            static cheats::Vec3 at, speed;
+            static uintptr_t part_vt[0x120 / 8], part = (uintptr_t)part_vt;
+            part_vt[aim::SLOT_PHYSICS] = (uintptr_t)(uintptr_t(*)(uintptr_t))[](uintptr_t) { return (uintptr_t)&part; };
+            part_vt[aim::SLOT_BODY] = (uintptr_t)(uintptr_t(*)(uintptr_t, int))[](uintptr_t, int) { return (uintptr_t)1; };
+            alignas(16) static uint8_t star[0x400] = {}, entity[0x400] = {}, node[0x400] = {};
+            uintptr_t s = (uintptr_t)star;
+            game::wr<uintptr_t>(s, game::find_vtable(game::g.base, "DroppedItem"));
+            int control = aim::control_of(s);
+            CHECK(control == 24);
+            game::wr<uintptr_t>(s + control + cheats::CONTROL_ENTITY, (uintptr_t)entity), game::wr<uintptr_t>((uintptr_t)entity + cheats::ENTITY_NODE, (uintptr_t)node);
+            auto saved = std::make_tuple(cheats::get_position, cheats::bone_position, cheats::raytrace, cheats::seen_players, aim::physics_of, aim::set_velocity, aim::velocity_of);
+            cheats::get_position = [](uintptr_t, cheats::Vec3* out) { return *out = at, out; };
+            cheats::bone_position = nullptr, cheats::raytrace = nullptr;
+            aim::physics_of = [](uintptr_t) { return (uintptr_t)&part; };
+            aim::set_velocity = [](uintptr_t, const cheats::Vec3* v) { speed = *v; };
+            aim::velocity_of = [](uintptr_t) -> const cheats::Vec3* { return &speed; };
+            auto miss = [&](bool homing, bool wall) {
+                const float DT = 1 / 60.0f;
+                cheats::Vec3 feet{3, 0, 18}, run{9, 0, 3};
+                aim::Target t{{3, 1.2f, 18}, run, config::AIM_SURVIVORS, cheats::player, 100, &aim::BONES[1]};
+                config::cfg.aim[config::AIM_SPIT].homing = homing;
+                at = {0, 1.6f, 0}, speed = aim::velocity_toward(at, 15.5f, {0, -cheats::GRAVITY, 0}, t);
+                aim::targets[config::AIM_SPIT] = {t}, aim::seen.clear(), aim::chases.clear();
+                aim::chase(s, config::AIM_SPIT, 15.5f);
+                float best = 1e9f;
+                double now = cheats::now_seconds();
+                for (int i = 0; i < 180; i++) {
+                    if (i == 25) run = {-9, 0, 3};
+                    now += DT, feet = {feet.x + run.x * DT, 0, feet.z + run.z * DT};
+                    cheats::seen_players = {{feet, 100, 100, 0, 0, false, false, -1, cheats::player, now}};
+                    aim::steer_flights(now);
+                    if (wall && i == 10) speed = {0, 0, -3};
+                    speed.y -= cheats::GRAVITY * DT, at = {at.x + speed.x * DT, at.y + speed.y * DT, at.z + speed.z * DT};
+                    best = std::min(best, aim::length({at.x - feet.x, at.y - 1.22f, at.z - feet.z}));
+                }
+                return best;
+            };
+            CHECK(miss(false, false) > 2 && aim::chases.empty());
+            CHECK(miss(true, false) < 0.5f);
+            CHECK(miss(true, true) > 2 && aim::chases.empty());
+            std::tie(cheats::get_position, cheats::bone_position, cheats::raytrace, cheats::seen_players, aim::physics_of, aim::set_velocity, aim::velocity_of) = saved;
+            aim::targets[config::AIM_SPIT].clear(), aim::chases.clear(), aim::seen.clear(), config::cfg.aim[config::AIM_SPIT].homing = true;
+        }
     }
     {
         CHECK(progress::locate(game::g.base) && (uintptr_t)progress::manager_fn == game::g.base + 0xe00560 && (uintptr_t)progress::go_fn == game::g.base + 0xe09190);
@@ -1351,10 +1395,16 @@ int main(int argc, char** argv) {
         for (uint8_t* c : {hunter_grab, survivor_grab})
             put(c, 0x248, (uintptr_t)1), put(c, 0x250, (uintptr_t)hunter), put(c, 0x270, (uintptr_t)survivor), put(c, 0x288, 7), put(c, 0x290, 2), put(c, 0x294, 1);
         uintptr_t me = (uintptr_t)survivor, foe = (uintptr_t)hunter;
-        CHECK(!pvp::break_tackle(me, 10, 0.1f) && !breaks);
-        put(survivor_grab, 0x2a0, 0.15f);
-        CHECK(!pvp::break_tackle(foe, 10, 0.1f) && pvp::break_tackle(me, 10, 0.1f) && breaks == 1 && broken == (uintptr_t)hunter_grab && sends == 1 && survivor_grab[0x4b4] == 1);
-        CHECK(!pvp::break_tackle(me, 10.1, 0.1f));
+        put(survivor_grab, 0x294, 0);
+        CHECK(!pvp::break_tackle(me, 10) && !breaks);
+        put(survivor_grab, 0x294, 1), put(survivor_grab, 0x2a0, 0.15f);
+        CHECK(pvp::tackled_by(me) == foe && !pvp::game_lets_dodge(me, 1));
+        put(survivor_grab, 0x4b3, (uint8_t)1);
+        CHECK(pvp::game_lets_dodge(me, 0.7f) && !pvp::game_lets_dodge(me, 0.6f));
+        put(survivor_grab, 0x2a0, 0.3f);
+        CHECK(!pvp::game_lets_dodge(me, 1));
+        CHECK(!pvp::break_tackle(foe, 10) && pvp::break_tackle(me, 10) && breaks == 1 && broken == (uintptr_t)hunter_grab && sends == 1 && survivor_grab[0x4b4] == 1);
+        CHECK(!pvp::break_tackle(me, 10.1));
         pvp::forget_dodged(me, 10.5);
         CHECK(survivor_grab[0x4b4] == 1);
         pvp::forget_dodged(me, 11.1);
@@ -1366,7 +1416,7 @@ int main(int argc, char** argv) {
         pvp::forget_dodged(me, 21.6);
         CHECK(!survivor_grab[0x4b4]);
         put(survivor_grab, 0x290, 1);
-        CHECK(!pvp::break_tackle(me, 30, 0.1f));
+        CHECK(!pvp::break_tackle(me, 30));
         CHECK(pvp::tackle_again((uintptr_t)hunter_grab, foe, 40) && starts == 1 && started_on == me);
         CHECK(pvp::tackle_again((uintptr_t)hunter_grab, foe, 40.3) && starts == 1);
         CHECK(pvp::tackle_again((uintptr_t)hunter_grab, foe, 40.7) && starts == 2);
@@ -1496,6 +1546,22 @@ int main(int argc, char** argv) {
             CHECK(!lobby::everyone_runs({me, a, b}, shared));
             b.peer = a.peer, b.fatrainer = false;
             CHECK(!lobby::everyone_runs({a, me, b}, shared));
+        }
+        {
+            auto wait = [](bool seen_first) {
+                pvp::notices.clear();
+                for (int i = 0; i < 1000; i++)
+                    if (pvp::noticed(7, config::EVADE_TACKLE, seen_first || i > 500, 100 + i * 0.001, false)) return i * 0.001;
+                return 9.0;
+            };
+            for (int i = 0; i < 50; i++) {
+                double t = wait(true), late = wait(false);
+                CHECK(t >= 0.199 && t <= 0.352 && late >= 0.7 && late <= 0.853);
+            }
+            pvp::notices.clear();
+            CHECK(pvp::noticed(7, config::EVADE_TACKLE, false, 1, true) && pvp::notices.empty());
+            float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+            CHECK(cheats::facing(m, {}, {0, 0, 5}) > 0.99f && cheats::facing(m, {}, {0, 0, -5}) < -0.99f && !cheats::in_sight(m, {}, {5, 0, 0}));
         }
         CHECK(pvp::reaction(true) == 0 && pvp::reaction(false) >= cheats::REACTION_MIN && pvp::reaction(false) <= cheats::REACTION_MIN + cheats::REACTION_SPREAD);
         config::cfg = kept;
@@ -2534,9 +2600,12 @@ int main(int argc, char** argv) {
         }
 
         config::cfg.hud_parts.erase("radar");
-        CHECK(visuals::looks_missing());
-        config::cfg.hud_tint.on = false;
+        config::cfg.uv.on = false;
+        bool saved_lost = std::exchange(visuals::uv_lost, true);
         CHECK(!visuals::looks_missing());
+        config::cfg.uv.on = true;
+        CHECK(visuals::looks_missing());
+        visuals::uv_lost = saved_lost;
         visuals::ui = saved_ui;
         config::cfg = saved_cfg;
     }
@@ -2767,13 +2836,17 @@ int main(int argc, char** argv) {
         cheats::view_camera = [](uintptr_t level) -> uintptr_t { return level == 0x5678 ? (uintptr_t)engine_camera_holder : 0; };
         float got[16];
         CHECK(cheats::view_matrix(got) && got[0] == 0 && got[15] == 15);
-        static uintptr_t fake_player[8] = {};
-        fake_player[0] = game::g.vt_player ? game::g.vt_player : 0x1111, fake_player[cheats::GS_LEVEL / 8] = 1;
+        static uintptr_t fake_player[8] = {}, scene[16] = {};
+        fake_player[0] = game::g.vt_player ? game::g.vt_player : 0x1111, fake_player[cheats::GS_LEVEL / 8] = (uintptr_t)scene;
         auto real_vt = game::g.vt_player, real_player = cheats::player;
         auto real_object_level = cheats::object_level;
         game::g.vt_player = fake_player[0], cheats::player = (uintptr_t)fake_player;
         cheats::object_level = [](uintptr_t p) -> uintptr_t { return p ? 0x9abc : 0; };
         CHECK(cheats::current_level() == 0x9abc);
+        scene[cheats::SCENE_NODE / 8] = ~(uintptr_t)0xff;
+        CHECK(cheats::current_level() == 0x5678);
+        fake_player[cheats::GS_LEVEL / 8] = 0x10;
+        CHECK(cheats::current_level() == 0x5678);
         cheats::player = 0;
         CHECK(cheats::current_level() == 0x5678);
         game::g.vt_player = real_vt, cheats::player = real_player, cheats::object_level = real_object_level;
@@ -3070,7 +3143,7 @@ int main(int argc, char** argv) {
         RemoveDirectoryA(folder().c_str());
         customs = std::move(kept_customs);
 
-        CHECK(textures::locate((uintptr_t)GetModuleHandleA("engine_x64_rwdi.dll")));
+        CHECK(textures::locate((uintptr_t)GetModuleHandleA("engine_x64_rwdi.dll")) && vt_piece == game::find_vtable((uintptr_t)GetModuleHandleA("engine_x64_rwdi.dll"), "CUITextureDef"));
         auto saved = std::make_tuple(vt_piece, vt_texture, texture_list);
         vt_piece = w.alloc(8), vt_texture = w.alloc(8), texture_list = w.alloc(0x20);
         auto text = [&](const char* s) {
@@ -3092,11 +3165,17 @@ int main(int argc, char** argv) {
         uintptr_t left = node("health_icon", {2048, 2048, 779, 827, 1634, 1682}, 0, 0), right = node("whole", {256, 4, 0, 256, 0, 4}, 0, 0);
         uintptr_t tree = node("legend_xp_bg", {2048, 2048, 1773, 1653, 144, 264}, left, right), manager = w.alloc(0x400), engine_ui = w.alloc(0x40), root = w.alloc(0x20);
         w.put<uintptr_t>(manager + UI_TREE, tree), w.put<uintptr_t>(engine_ui + UI_MANAGER, manager), w.put<uintptr_t>(root + visuals::UI_ENGINE_OBJECT, engine_ui);
-        uintptr_t saved_root = std::exchange(visuals::hud_root, root);
+        static uintptr_t screens[2];
+        screens[0] = w.alloc(0x20), screens[1] = root;
+        auto saved_list = std::exchange(visuals::list_objects, [](visuals::ObjectList* out, const void*) { return *out = {screens, 2, 2}, true; });
+        auto saved_class = std::exchange(visuals::screen_class, []() -> const void* { return nullptr; });
+        CHECK(visuals::live_screens().size() == 2 && hud_trees() == std::vector<uintptr_t>{tree});
         auto hud = list_pictures(true), world = list_pictures(false);
         CHECK(hud.size() == 3 && hud[0].name == "health_icon" && world.size() == 1 && world[0].name == "hud_dw.dds");
         Place p;
         CHECK(place_of(hud[0], p) && p.x == 779 && p.y == 1634 && p.w == 48 && p.h == 48 && p.sheet_w == 2048 && !p.whole && p.texture == sheet);
+        w.put<uintptr_t>(hud[1].at + PIECE_TEXTURE, 0), w.put<uintptr_t>(hud[1].at + PIECE_SHEET, text("hud_dw.dds"));
+        CHECK(place_of(hud[1], p) && p.texture == sheet);
         CHECK(place_of(hud[1], p) && p.x == 1653 && p.w == 120 && place_of(hud[2], p) && p.whole && place_of(world[0], p) && p.whole);
         ID3D11Device* device = nullptr;
         ID3D11DeviceContext* context = nullptr;
@@ -3137,7 +3216,7 @@ int main(int argc, char** argv) {
         }
         w.put<uintptr_t>(sheet, 0);
         CHECK(!place_of(hud[0], p) && !place_of(world[0], p) && list_pictures(false).empty());
-        visuals::hud_root = saved_root;
+        visuals::list_objects = saved_list, visuals::screen_class = saved_class;
         std::tie(vt_piece, vt_texture, texture_list) = saved;
     }
 

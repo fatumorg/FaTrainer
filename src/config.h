@@ -101,7 +101,7 @@ const float AIM_FOV_MAX = 180, AIM_SMOOTH_MAX = 20, AIM_RANGE_MIN = 5, AIM_RANGE
 
 struct Aim {
     int key = 0;
-    bool toggle = false, silent = true, show_fov = false, auto_shoot = false, visible = true, lead = true, keep = true;
+    bool toggle = false, silent = true, show_fov = false, auto_shoot = false, visible = true, lead = true, keep = true, homing = true;
     float fov = 20, smooth = 4, range = 100, delay = 0.15f;
     int parts = 1 << AIM_HEAD | 1 << AIM_CHEST, enemies = ((1 << AIM_ENEMIES) - 1) & ~(1 << AIM_SURVIVORS), first = AIM_CROSSHAIR, spit = 3;
 };
@@ -712,12 +712,12 @@ inline void load(const std::string& path) {
             if (sscanf(v.c_str(), "%f", &a) == 1 && std::isfinite(a)) cfg.aim[AIM_FIREARM].fov = cfg.aim[AIM_SPIT].fov = std::clamp(a, 1.0f, AIM_FOV_MAX);
         }
         else if (k == "aim") {
-            int i, on[7];
+            int i, on[7], homing = 1;
             Aim a;
-            if (sscanf(v.c_str(), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%f,%f,%f,%f,%d,%d,%d,%d", &i, &a.key, &on[0], &on[1], &on[2], &on[3], &on[4], &on[5], &on[6], &a.fov, &a.smooth, &a.range,
-                       &a.delay, &a.parts, &a.enemies, &a.first, &a.spit) == 17 &&
+            if (sscanf(v.c_str(), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%f,%f,%f,%f,%d,%d,%d,%d,%d", &i, &a.key, &on[0], &on[1], &on[2], &on[3], &on[4], &on[5], &on[6], &a.fov, &a.smooth, &a.range,
+                       &a.delay, &a.parts, &a.enemies, &a.first, &a.spit, &homing) >= 17 &&
                 i >= 0 && i < AIM_WEAPONS && std::isfinite(a.fov + a.smooth + a.range + a.delay)) {
-                a.toggle = on[0], a.silent = on[1], a.show_fov = on[2], a.auto_shoot = on[3], a.visible = on[4], a.lead = on[5], a.keep = on[6];
+                a.toggle = on[0], a.silent = on[1], a.show_fov = on[2], a.auto_shoot = on[3], a.visible = on[4], a.lead = on[5], a.keep = on[6], a.homing = homing;
                 a.key = a.key > 0 && a.key < 255 ? a.key : 0, a.first = std::clamp(a.first, 0, AIM_FIRSTS - 1), a.spit = std::clamp(a.spit, 0, SPIT_KEYS - 1);
                 a.fov = std::clamp(a.fov, 1.0f, AIM_FOV_MAX), a.smooth = std::clamp(a.smooth, 0.0f, AIM_SMOOTH_MAX);
                 a.range = std::clamp(a.range, AIM_RANGE_MIN, AIM_RANGE_MAX), a.delay = std::clamp(a.delay, AIM_DELAY_MIN, AIM_DELAY_MAX);
@@ -793,8 +793,8 @@ inline bool save(const std::string& path) {
     fprintf(f, "throw_key=%d\nweapon_switch=%d,%d,%.2f\n", cfg.throw_key, cfg.switch_key, cfg.switch_mode, cfg.crossbow_delay);
     for (int i = 0; i < AIM_WEAPONS; i++) {
         const auto& a = cfg.aim[i];
-        fprintf(f, "aim=%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.0f,%.2f,%d,%d,%d,%d\n", i, a.key, (int)a.toggle, (int)a.silent, (int)a.show_fov, (int)a.auto_shoot, (int)a.visible,
-                (int)a.lead, (int)a.keep, a.fov, a.smooth, a.range, a.delay, a.parts, a.enemies, a.first, a.spit);
+        fprintf(f, "aim=%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.0f,%.2f,%d,%d,%d,%d,%d\n", i, a.key, (int)a.toggle, (int)a.silent, (int)a.show_fov, (int)a.auto_shoot, (int)a.visible,
+                (int)a.lead, (int)a.keep, a.fov, a.smooth, a.range, a.delay, a.parts, a.enemies, a.first, a.spit, (int)a.homing);
     }
     if (cfg.window[0] > 0 && cfg.window[1] > 0) fprintf(f, "window=%.0f,%.0f\n", cfg.window[0], cfg.window[1]);
     fprintf(f, "window_at=%.3f,%.3f\n", cfg.window_at[0], cfg.window_at[1]);

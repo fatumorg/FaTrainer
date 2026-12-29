@@ -1303,6 +1303,7 @@ inline void combat_page() {
     switching_card();
     begin_card("weapons", "WEAPONS");
     cheat_switch("durability");
+    cheat_switch("boomerang");
     cheat_switch("item_dupe");
     ImGui::Dummy({0, S(4)});
     tweak_sliders(cheats::G_WEAPONS);
@@ -2744,7 +2745,7 @@ inline const Page PAGES[] = {
 #else
     {"player", "Player", "Health, stamina, gear and movement", player_page, always, "CHEATS",
      {"god", "stamina", "damage_taken", "hook", "uv", "uv_slow", "lockpick", "no_fall", "speed", "jump"}},
-    {"combat", "Combat", "Enemies, ammo, supplies and weapons", combat_page, always, "CHEATS", {"one_hit", "ammo", "no_reload", "last_wish", "supplies", "crossbow_swap", "durability", "item_dupe", "melee_speed", "flare_speed"}},
+    {"combat", "Combat", "Enemies, ammo, supplies and weapons", combat_page, always, "CHEATS", {"one_hit", "ammo", "no_reload", "last_wish", "supplies", "crossbow_swap", "durability", "boomerang", "item_dupe", "melee_speed", "flare_speed"}},
     {"skills", "Skills", "Experience and skill tree levels", skills_page, always, "CHEATS", {"xp"}},
     {"teleport", "Teleport", "Map marker, objective and saved positions", teleport_page, always, "CHEATS", {}},
     {"lobby", "Lobby", "Players in your match, their FaTrainer and anything odd", lobby_page, always, "CHEATS", {}},

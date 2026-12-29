@@ -206,7 +206,7 @@ inline const Custom* custom_for(const std::string& key) {
 }
 
 const int UI_MANAGER = 0x28, UI_TREE = 0x3b8, NODE_LEFT = 0, NODE_RIGHT = 0x10, NODE_NAME = -0x18, NODE_VALUE = -8;
-const int PIECE_TEXTURE = 0x18, PIECE_SHEET_W = 0x30, PIECE_LEFT = 0x38;
+const int PIECE_TEXTURE = 0x18, PIECE_SHEET = 0x20, PIECE_SHEET_W = 0x30, PIECE_LEFT = 0x38;
 const int TEXTURE_RENDER = 0x8, TEXTURE_NAME = 0x60, LIST_ITEMS = 0x8, LIST_COUNT = 0x10;
 const int RENDER_ACTIVE = 0x0, RENDER_ACTIVE_COLOR = 0x8, RENDER_OWN = 0x18, RENDER_OWN_COLOR = 0x20;
 const int MAX_NODES = 40000, MAX_TEXTURES = 100000, MAX_NAME = 128;
@@ -215,7 +215,7 @@ inline uintptr_t vt_piece = 0, vt_texture = 0, texture_list = 0;
 
 inline bool locate(uintptr_t engine) {
     if (!engine) return false;
-    vt_piece = game::find_vtable(engine, "CUITexture");
+    vt_piece = game::find_vtable(engine, "CUITextureDef");
     vt_texture = game::find_vtable(engine, "CTexture");
     if (auto hits = game::find_code(engine, TEXTURE_LIST_CODE, 2); hits.size() == 1) texture_list = game::rip_target(hits[0], 7, 11);
     return vt_piece && vt_texture && texture_list;
@@ -239,6 +239,28 @@ struct Found { std::string name; uintptr_t at; bool hud; };
 
 inline bool texture_alive(uintptr_t t) { return t && t != ~(uintptr_t)0 && vt_texture && rdv<uintptr_t>(t) == vt_texture; }
 
+template <class F> void each_texture(F f) {
+    uintptr_t items = texture_list ? rdv<uintptr_t>(texture_list + LIST_ITEMS) : 0;
+    uint32_t count = items ? rdv<uint32_t>(texture_list + LIST_COUNT) : 0;
+    for (uint32_t i = 0; i < count && i < (uint32_t)MAX_TEXTURES; i++) {
+        uintptr_t t = rdv<uintptr_t>(items + (uintptr_t)i * 8);
+        if (texture_alive(t)) f(rdv<uintptr_t>(t + TEXTURE_NAME), t);
+    }
+}
+
+inline uintptr_t sheet_named(const std::string& name) {
+    const DWORD LIST_MS = 1000;
+    static DWORD listed_at = 0;
+    static std::map<std::string, uintptr_t> named;
+    auto it = named.find(name);
+    if (it != named.end() && texture_alive(it->second)) return it->second;
+    if (listed_at && GetTickCount() - listed_at < LIST_MS) return 0;
+    listed_at = std::max<DWORD>(GetTickCount(), 1), named.clear();
+    each_texture([](uintptr_t text, uintptr_t at) { named[name_at(text)] = at; });
+    it = named.find(name);
+    return it != named.end() ? it->second : 0;
+}
+
 inline bool place_of(const Found& f, Place& out) {
     if (!f.hud) {
         out = {};
@@ -251,16 +273,27 @@ inline bool place_of(const Found& f, Place& out) {
     if (!(x0 >= 0 && y0 >= 0 && x1 > x0 && y1 > y0 && x1 <= r.sheet_w && y1 <= r.sheet_h && r.sheet_w <= 16384 && r.sheet_h <= 16384)) return false;
     out = {rdv<uintptr_t>(f.at + PIECE_TEXTURE), (int)r.sheet_w, (int)r.sheet_h, (int)x0, (int)y0, (int)(x1 - x0), (int)(y1 - y0), false};
     out.whole = !out.x && !out.y && out.w == out.sheet_w && out.h == out.sheet_h;
+    if (!texture_alive(out.texture)) out.texture = sheet_named(name_at(rdv<uintptr_t>(f.at + PIECE_SHEET)));
     return texture_alive(out.texture);
 }
 
-inline uintptr_t hud_tree() {
-    uintptr_t root = visuals::hud_root, engine = root ? rdv<uintptr_t>(root + visuals::UI_ENGINE_OBJECT) : 0, manager = engine ? rdv<uintptr_t>(engine + UI_MANAGER) : 0;
-    return manager ? rdv<uintptr_t>(manager + UI_TREE) : 0;
+inline const std::vector<uintptr_t>& hud_trees() {
+    const DWORD LOOK_MS = 250;
+    static DWORD looked_at = 0;
+    static std::vector<uintptr_t> trees;
+    if (looked_at && GetTickCount() - looked_at < LOOK_MS) return trees;
+    looked_at = std::max<DWORD>(GetTickCount(), 1), trees.clear();
+    for (uintptr_t screen : visuals::live_screens()) {
+        uintptr_t engine = rdv<uintptr_t>(screen + visuals::UI_ENGINE_OBJECT), manager = engine ? rdv<uintptr_t>(engine + UI_MANAGER) : 0;
+        if (uintptr_t tree = manager ? rdv<uintptr_t>(manager + UI_TREE) : 0) trees.push_back(tree);
+    }
+    std::sort(trees.begin(), trees.end());
+    trees.erase(std::unique(trees.begin(), trees.end()), trees.end());
+    return trees;
 }
 
-template <class F> void each_hud_picture(uintptr_t tree, F f) {
-    std::vector<uintptr_t> todo{tree};
+template <class F> void each_hud_picture(F f) {
+    std::vector<uintptr_t> todo = hud_trees();
     for (int seen = 0; !todo.empty() && seen < MAX_NODES; seen++) {
         uintptr_t node = todo.back();
         todo.pop_back();
@@ -272,22 +305,13 @@ template <class F> void each_hud_picture(uintptr_t tree, F f) {
     }
 }
 
-template <class F> void each_texture(F f) {
-    uintptr_t items = texture_list ? rdv<uintptr_t>(texture_list + LIST_ITEMS) : 0;
-    uint32_t count = items ? rdv<uint32_t>(texture_list + LIST_COUNT) : 0;
-    for (uint32_t i = 0; i < count && i < (uint32_t)MAX_TEXTURES; i++) {
-        uintptr_t t = rdv<uintptr_t>(items + (uintptr_t)i * 8);
-        if (texture_alive(t)) f(rdv<uintptr_t>(t + TEXTURE_NAME), t);
-    }
-}
-
 inline std::vector<Found> list_pictures(bool hud) {
     std::vector<Found> out;
     auto add = [&](uintptr_t name, uintptr_t at) {
         std::string s = name_at(name);
         if (!s.empty()) out.push_back({s, at, hud});
     };
-    if (hud) each_hud_picture(hud_tree(), add);
+    if (hud) each_hud_picture(add);
     else each_texture(add);
     std::sort(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.name < b.name; });
     out.erase(std::unique(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.name == b.name; }), out.end());
@@ -471,22 +495,13 @@ inline bool build_sheet(uintptr_t texture, const std::vector<Patch>& patches, Sh
     return s.views[0] && s.views[1];
 }
 
-inline DWORD watched_at = 0;
-
-inline void watch() { watched_at = std::max<DWORD>(GetTickCount(), 1); }
-
-inline bool wanted() {
-    const DWORD WATCH_MS = 1000;
-    return config::cfg.custom_textures || (watched_at && GetTickCount() - watched_at < WATCH_MS);
-}
-
 inline void keep() {
     const DWORD KEEP_MS = 250, INDEX_MS = 2000;
     static DWORD kept_at = 0, indexed_at = 0;
     static int indexed_version = -1;
+    static std::vector<uintptr_t> indexed_trees;
     static std::vector<Found> index;
     release_retired();
-    visuals::hud_wanted = wanted();
     if (!dev || !vt_texture) return;
     if (!config::cfg.custom_textures) {
         if (!sheets.empty()) put_all_back();
@@ -498,8 +513,9 @@ inline void keep() {
     bool changed = indexed_version != last_version;
     if (!changed && now - kept_at < KEEP_MS) return;
     kept_at = now;
-    if (changed || now - indexed_at > INDEX_MS) {
-        indexed_at = now, indexed_version = last_version;
+    const auto& trees = hud_trees();
+    if (changed || trees != indexed_trees || now - indexed_at > INDEX_MS) {
+        indexed_at = now, indexed_trees = trees, indexed_version = last_version;
         index.clear();
         std::map<std::string, bool> named;
         if (!customs.empty())
