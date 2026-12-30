@@ -29,6 +29,7 @@
 #endif
 #endif
 #include "imgui.h"
+#include "picture.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 
@@ -469,6 +470,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (g_ready) boomerang::track();
     if (g_ready) progress::auto_collect();
     if (g_ready) pvp::auto_kill();
+    if (g_ready) pvp::watch_players();
     if (g_ready) lobby::apply_pvp();
     if (g_ready) pvp::forget_dodged(cheats::local_object(), cheats::now_seconds());
     if (g_ready) dlc::pause_timers();
@@ -489,6 +491,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (g_ready) visuals::spin_rainbows(GetTickCount64() / 1000.0);
     if (g_ready) visuals::find_uv_again(logf);
     if (int n = game::item_types_kept.exchange(0)) logf("items: the game lost the type of %d items while loading, kept", n);
+    if (int n = game::drops_repaired.exchange(0)) logf("items: %d dropped items came without a type the game knows, repaired", n);
     if (g_ready) visuals::keep_hud(logf);
     if (g_ready) textures::keep();
     bool previewing = g_ready && menu::previewing();
@@ -506,6 +509,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     bool active_list = g_ready && shown <= 0 && config::cfg.active_list && cheats::active_count() > 0;
 #endif
     bool apart = g_ready && obs::apart(sc, g_hwnd, config::cfg.obs_spoof);
+    if (g_ready) picture::draw(sc, g_dev, g_ctx);
     if (config::cfg.obs_spoof && !apart) esp = aim_circle = toast_only = wheel = active_list = false, notice = 0;
     static int obs_state = obs::OFF;
     if (int now = obs::state; now != obs_state) {
@@ -791,6 +795,7 @@ static void main_thread() {
     logf("health display: %s", visuals::install_health_hook((uintptr_t)gamedll) ? "ok" : "not found");
     logf("hud keeper: %s", visuals::install_keep_hook((uintptr_t)gamedll) ? "ok" : "not found");
     logf("item types: %s", game::guard_item_types((uintptr_t)gamedll) ? "guarded" : "not found");
+    logf("dropped items: %s", game::guard_drops((uintptr_t)gamedll) ? "guarded" : "not found");
 #if FATRAINER_DEV
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif
@@ -876,6 +881,7 @@ static void main_thread() {
     logf("health display: %s", visuals::install_health_hook((uintptr_t)gamedll) ? "ok" : "not found");
     logf("hud keeper: %s", visuals::install_keep_hook((uintptr_t)gamedll) ? "ok" : "not found");
     logf("item types: %s", game::guard_item_types((uintptr_t)gamedll) ? "guarded" : "not found");
+    logf("dropped items: %s", game::guard_drops((uintptr_t)gamedll) ? "guarded" : "not found");
 #if FATRAINER_DEV
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif

@@ -495,6 +495,41 @@ inline void __fastcall build_item_hook(uintptr_t item, const int* type, uint32_t
     build_item_original(item, type, seed, mod, blueprint, parts, slots, level);
 }
 
+const char DROP_ARRIVED_CODE[] = "48 8B C4 48 89 48 08 55 56 57 41 54 48 81 EC 58 01 00 00 48 89 58 18 48 8B F1";
+inline const uint8_t DROP_ARRIVED_PROLOGUE[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x48, 0x81, 0xEC, 0x58, 0x01, 0x00, 0x00};
+const int DROP_ITEM_TYPE = 0x330, DROP_FINDS_TYPE_AT = 0x16c;
+const char SPARE_ITEM[] = "Craft_Gauze";
+using DropArrivedFn = void(__fastcall*)(uintptr_t drop, uintptr_t a, uintptr_t b, uintptr_t c);
+inline DropArrivedFn drop_arrived_original = nullptr;
+inline uintptr_t(__fastcall* find_item_type)(const int* type) = nullptr;
+inline std::atomic<int> spare_item_type{NO_ITEM_TYPE}, drops_repaired{0};
+
+inline void note_spare_type() {
+    auto d = g.descs.find(SPARE_ITEM);
+    if (d != g.descs.end()) spare_item_type = rdv<int>(d->second + ITEM_TYPE_ID, NO_ITEM_TYPE);
+}
+
+inline void __fastcall drop_arrived_hook(uintptr_t drop, uintptr_t a, uintptr_t b, uintptr_t c) {
+    auto* type = (int*)(drop + DROP_ITEM_TYPE);
+    if (!find_item_type(type)) {
+        drops_repaired++;
+        int spare = spare_item_type;
+        if (!find_item_type(&spare)) return;
+        *type = spare;
+    }
+    drop_arrived_original(drop, a, b, c);
+}
+
+inline bool guard_drops(uintptr_t base) {
+    if (drop_arrived_original) return true;
+    auto hits = find_code(base, DROP_ARRIVED_CODE, 2);
+    uintptr_t call = hits.size() == 1 ? hits[0] + DROP_FINDS_TYPE_AT : 0;
+    if (!call || rdv<uint8_t>(call) != 0xE8) return false;
+    find_item_type = (decltype(find_item_type))rip_target(call, 1, 5);
+    drop_arrived_original = (DropArrivedFn)detour(hits[0], DROP_ARRIVED_PROLOGUE, sizeof DROP_ARRIVED_PROLOGUE, (const void*)&drop_arrived_hook);
+    return drop_arrived_original != nullptr;
+}
+
 inline bool guard_item_types(uintptr_t base) {
     if (build_item_original) return true;
     auto hits = find_code(base, BUILD_ITEM_CODE, 2);
@@ -757,6 +792,7 @@ inline bool reload_descs() {
     if (fresh.empty() || fresh == g.descs) return false;
     forget_moved_descs(fresh);
     g.descs = std::move(fresh);
+    note_spare_type();
     return true;
 }
 
@@ -876,6 +912,7 @@ inline void refresh() {
     g.managers = found[1];
     forget_moved_descs(descs);
     g.descs = std::move(descs);
+    note_spare_type();
     g.desc_vts = std::move(desc_vts);
     for (int s = 0; s < ST_COUNT; s++) g.stats[s] = stats[s], g.class_stats[s] = std::move(class_stats[s]);
     g.desc_name = name_off;

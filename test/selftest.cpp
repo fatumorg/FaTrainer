@@ -21,6 +21,7 @@
 #include "announce.h"
 #include "detect.h"
 #include "lobby.h"
+#include "picture.h"
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -1530,6 +1531,57 @@ int main(int argc, char** argv) {
         CHECK(detect::describe({detect::K_NO_DAMAGE, 6, 0, 6}) == "Took 6 hits, health never dropped");
         CHECK(detect::describe({detect::K_IMPALE, 0, 0, 2}) == "Spike death with no kick or spikes nearby, 2 times");
         detect::test_normal(detect::K_DROPKICK, 0);
+        {
+            detect::Tracker healthy;
+            healthy.peak(detect::K_MAX_HEALTH, 292), healthy.peak(detect::K_MAX_HEALTH, 320);
+            CHECK(healthy.findings().empty());
+            healthy.peak(detect::K_MAX_HEALTH, 900), healthy.peak(detect::K_MAX_HEALTH, 900), healthy.peak(detect::K_MAX_HEALTH, 850);
+            CHECK(healthy.findings().size() == 1 && healthy.findings()[0].count == 1 && detect::describe(healthy.findings()[0]) == "Health 900 (normal up to 292.3), once");
+            auto kept_players = std::exchange(detect::players, {});
+            detect::players[1] = healthy, detect::players[2] = healthy;
+            detect::keep_only({1, 2}, 100), detect::keep_only({1}, 110);
+            CHECK(detect::players.size() == 2);
+            detect::keep_only({1}, 121);
+            CHECK(detect::players.size() == 1 && detect::players.count(1) && detect::last_here.size() == 1);
+            detect::keep_only({}, 200);
+            CHECK(detect::players.empty() && detect::last_here.empty());
+            detect::players = kept_players;
+        }
+        {
+            static std::map<std::string, std::vector<int>> rooms;
+            static std::map<std::string, std::string> told;
+            static int people[4];
+            static std::string open_room;
+            auto kept_eos = announce::eos;
+            announce::eos.update_modification = [](void*, const announce::ModificationOptions* o, void** out) { return rooms.count(o->lobby) ? open_room = o->lobby, *out = &open_room, 0 : 1; };
+            announce::eos.add_member_attribute = [](void*, const announce::AddMemberAttributeOptions* o) { return told[open_room] = o->attribute->value.text, 0; };
+            announce::eos.update_lobby = [](void*, const announce::UpdateLobbyOptions*, void*, void (*)(const void*)) {};
+            announce::eos.modification_release = [](void*) {};
+            announce::eos.copy_details = [](void*, const announce::LobbyIdOptions* o, void** out) { return rooms.count(o->lobby) ? *out = &rooms[o->lobby], 0 : 1; };
+            announce::eos.member_count = [](void* d, const announce::MemberCountOptions*) { return (uint32_t)((std::vector<int>*)d)->size(); };
+            announce::eos.member_by_index = [](void* d, const announce::MemberByIndexOptions* o) -> void* { return &people[(*(std::vector<int>*)d)[o->index]]; };
+            announce::eos.copy_member_attribute = [](void* d, const announce::CopyMemberAttributeOptions* o, announce::Attribute** out) {
+                static announce::AttributeData data{1, announce::KEY, {}, announce::TYPE_STRING};
+                static announce::Attribute attribute{1, &data, 0};
+                data.value.text = "FTR1|3.0 b41|Fatum";
+                return o->target == &people[2] && d == &rooms["match"] ? *out = &attribute, 0 : 1;
+            };
+            announce::eos.attribute_release = [](announce::Attribute*) {};
+            announce::eos.details_release = [](void*) {};
+            announce::eos.owner = [](void*, const announce::OwnerOptions*) -> void* { return &people[1]; };
+            announce::eos.user_id_text = nullptr;
+            auto kept_wire = std::exchange(announce::wire_out, "FTR1|3.0 b41|Fatum");
+            rooms = {{"match", {0, 1, 2}}, {"party", {0, 3}}};
+            announce::remember(&rooms, "match", &people[0]), announce::remember(&rooms, "party", &people[0]), announce::remember(&rooms, "match", &people[0]), announce::remember(&rooms, "over", &people[0]);
+            announce::send_and_read();
+            auto all = announce::members();
+            CHECK(announce::lobbies == std::vector<std::string>({"match", "party"}) && told["match"] == "FTR1|3.0 b41|Fatum" && told["party"] == told["match"] && !told.count("over"));
+            CHECK(all.size() == 4 && std::count_if(all.begin(), all.end(), [](auto& m) { return m.fatrainer && m.user == &people[2]; }) == 1);
+            rooms.clear();
+            announce::send_and_read();
+            CHECK(announce::lobbies.empty() && announce::members().empty());
+            announce::eos = kept_eos, announce::wire_out = kept_wire, announce::lobby_interface = nullptr;
+        }
         for (const char* n : stock::NAMES_USED) CHECK(std::isfinite(stock::value(n)) && stock::value(n) > 0);
         CHECK(std::isnan(stock::value("nope")));
         {
@@ -1677,6 +1729,24 @@ int main(int argc, char** argv) {
             build(-1, 0x1234);
             CHECK(built_type == -1 && built_mod == 0);
             game::build_item_original = kept, game::item_types_kept = 0;
+        }
+        {
+            static int arrived;
+            static bool spare_known;
+            CHECK(game::find_code(game::g.base, game::DROP_ARRIVED_CODE, 2) == std::vector<uintptr_t>{game::g.base + 0x6e4250});
+            CHECK(!memcmp((const void*)(game::g.base + 0x6e4250), game::DROP_ARRIVED_PROLOGUE, sizeof game::DROP_ARRIVED_PROLOGUE));
+            CHECK(game::rdv<uint8_t>(game::g.base + 0x6e4250 + game::DROP_FINDS_TYPE_AT) == 0xE8 && game::rip_target(game::g.base + 0x6e4250 + game::DROP_FINDS_TYPE_AT, 1, 5) == game::g.base + 0x6f9e40);
+            auto kept = std::exchange(game::drop_arrived_original, [](uintptr_t drop, uintptr_t, uintptr_t, uintptr_t) { arrived = game::rdv<int>(drop + game::DROP_ITEM_TYPE); });
+            auto kept_find = std::exchange(game::find_item_type, [](const int* type) -> uintptr_t { return *type == 0x30001 || (spare_known && *type == 0x20002); });
+            int kept_spare = game::spare_item_type.exchange(0x20002);
+            uintptr_t drop = w.alloc(0x400);
+            auto arrive = [&](int type) { return w.put<int>(drop + game::DROP_ITEM_TYPE, type), arrived = 0, game::drop_arrived_hook(drop, 0, 0, 0), arrived; };
+            spare_known = true;
+            CHECK(arrive(0x30001) == 0x30001 && !game::drops_repaired);
+            CHECK(arrive(-1) == 0x20002 && arrive(0x7ffff) == 0x20002 && game::drops_repaired == 2);
+            spare_known = false;
+            CHECK(arrive(-1) == 0 && game::drops_repaired == 3);
+            game::drop_arrived_original = kept, game::find_item_type = kept_find, game::spare_item_type = kept_spare, game::drops_repaired = 0;
         }
         uintptr_t saved_ctor = game::g.context_ctor;
         game::g.context_ctor = (uintptr_t)&fake_context_ctor;
@@ -2375,6 +2445,7 @@ int main(int argc, char** argv) {
         config::cfg.btz_colors["horde_spit"] = {true, {0.0f, 0.5f, 1.0f}};
         config::cfg.crosshair = {true, false, config::CIRCLE, 12, 3, 5, 0.8f, {0.1f, 0.2f, 0.3f}};
         config::cfg.rope.on = true, config::cfg.rope.style = config::DOT, config::cfg.rope.blocked[1] = 0.25f, config::cfg.health_100 = config::cfg.hide_level_number = true, config::cfg.hud_keep = 5;
+        config::cfg.picture = {true, {1.5f, 0.9f, 1.1f, 1.2f, -0.3f, 0.2f, 0.4f, 0.5f}};
         config::cfg.texts["btz_pounce_interrupted"] = "Nope, line\none, a=b \\ done";
         config::cfg.texts["HUDMessage_BTZDeath_Killer"] = "Zabi\xc5\x82" "e\xc5\x9b %s";
         CHECK(config::save(path));
@@ -2397,6 +2468,8 @@ int main(int argc, char** argv) {
         }
         CHECK(config::cfg.rope.on && config::cfg.rope.style == config::DOT && config::cfg.rope.blocked[1] == 0.25f && config::cfg.rope.ready[1] == 1.0f && config::cfg.health_100 && config::cfg.hud_keep == 5 && config::cfg.hide_level_number);
         CHECK(config::color_of("rope_blocked") == config::cfg.rope.blocked);
+        CHECK(config::cfg.picture.on && config::cfg.picture.values[0] == 1.5f && config::cfg.picture.values[4] == -0.3f && config::cfg.picture.values[7] == 0.5f && !config::cfg.picture.neutral());
+        CHECK(config::read_visual_line("picture", "1,99,nan") && config::cfg.picture.values[0] == 3 && config::cfg.picture.values[1] == 1 && config::Picture().neutral());
         const auto& x = config::cfg.crosshair;
         CHECK(x.on && !x.outline && x.style == config::CIRCLE && x.size == 12 && x.gap == 5 && x.opacity == 0.8f && x.color[2] == 0.3f);
         CHECK(config::color_of("hud.radar") == config::cfg.hud_parts["radar"].color && config::color_of("glow.uv") == config::cfg.survivor_glow["uv"].color);
@@ -3270,6 +3343,43 @@ int main(int argc, char** argv) {
         printf("d3d11 device for the texture test: %s\n", device ? "yes" : "no");
         if (device) {
             use_device(device, context);
+            {
+                D3D11_TEXTURE2D_DESC d{};
+                d.Width = d.Height = 64, d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1, d.Format = DXGI_FORMAT_R8G8B8A8_UNORM, d.BindFlags = D3D11_BIND_RENDER_TARGET;
+                Com<ID3D11Texture2D> screen, back;
+                auto* back_as = make_texture(64, 64, false, true);
+                CHECK(SUCCEEDED(device->CreateTexture2D(&d, nullptr, screen.out())) && back_as);
+                auto graded = [&](config::Picture look, int x, int y, uint32_t fill) {
+                    upload(screen, Image(64, 64, fill), 0, 0);
+                    CHECK(picture::apply(device, context, screen, look));
+                    context->CopyResource(back_as, screen);
+                    D3D11_MAPPED_SUBRESOURCE m;
+                    CHECK(SUCCEEDED(context->Map(back_as, 0, D3D11_MAP_READ, 0, &m)));
+                    uint32_t c = *(uint32_t*)((uint8_t*)m.pData + y * m.RowPitch + x * 4);
+                    context->Unmap(back_as, 0);
+                    return c;
+                };
+                auto near_to = [](uint32_t a, uint32_t b) {
+                    for (int i = 0; i < 24; i += 8)
+                        if (std::abs(int(a >> i & 255) - int(b >> i & 255)) > 1) return false;
+                    return true;
+                };
+                const uint32_t SKY = 0xffc08040;
+                config::Picture look;
+                CHECK(near_to(graded(look, 0, 0, SKY), SKY) && near_to(graded(look, 63, 63, SKY), SKY));
+                look.values[0] = 0;
+                uint32_t grey = graded(look, 32, 32, SKY);
+                CHECK((grey & 255) == (grey >> 8 & 255) && (grey & 255) == (grey >> 16 & 255) && std::abs(int(grey & 255) - 119) <= 1);
+                look = {}, look.values[2] = 1.5f;
+                CHECK(near_to(graded(look, 32, 32, 0xff404040), 0xff606060));
+                look = {}, look.values[4] = 1;
+                uint32_t warm = graded(look, 32, 32, 0xff808080);
+                CHECK((warm & 255) > 0x80 && (warm >> 16 & 255) < 0x80);
+                look = {}, look.values[7] = 1;
+                CHECK(near_to(graded(look, 32, 32, SKY), SKY) && (graded(look, 0, 0, SKY) & 0xffffff) < 0x101010);
+                picture::forget();
+                back_as->Release();
+            }
             const uint32_t BLUE = 0xffff0000, GREEN = 0xff00ff00, HALF = 0x80402010;
             Image game(2048, 2048, HALF);
             stroke(game, 779, 1634, 779, 1634, 1, BLUE);

@@ -8,8 +8,6 @@
 #include "stock.h"
 
 namespace detect {
-
-// "Probably cheating": a value another player reached that the stock game cannot, with room for lag.
 enum Kind { K_DROPKICK, K_DFA, K_POUNCE, K_TACKLE, K_POUND, K_CLAW, K_KICK, K_MELEE, K_SPIT, K_SPEED, K_JUMP, K_WALLRUN, K_TELEPORT, K_NO_DAMAGE,
             K_MAX_HEALTH, K_HEAL, K_COOLDOWN, K_SPITS, K_CAMO, K_THROWABLE, K_IMPALE, K_DATA, K_COUNT };
 
@@ -18,8 +16,6 @@ struct Finding { Kind kind; float measured, normal; int count; };
 const float ALLOW_FRACTION = 0.10f;
 const float ALLOW_ABSOLUTE[K_COUNT] = {1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 0.5f, 1.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 const float TELEPORT_JUMP = 30, NO_DAMAGE_HITS = 5;
-
-// The stock value each range, speed and limit is measured against. Kinds without one count events only.
 const char* const NORMAL_FROM[K_COUNT] = {"f_btz_wrestling_kick_range", "JumpAttackRange", "f_btz_zombie_grab_range", "ZombieChargeAttackRange",
                                           "ZombieGroundPoundRange", nullptr, nullptr, nullptr, nullptr, "MoveSprintSpeed", "JumpMaxHeight", nullptr, nullptr,
                                           nullptr, "MaxHealth", nullptr, "ZombieGroundPoundCooldown", nullptr, "CamouflageDurationEnhanced", nullptr, nullptr,
@@ -32,8 +28,6 @@ inline float normal(Kind k) {
     if (test_normals[k] > 0) return test_normals[k];
     return NORMAL_FROM[k] ? stock::value(NORMAL_FROM[k]) : NAN;
 }
-
-// Cooldowns count in the player's favor when they are shorter; everything else when it is larger.
 inline bool over(Kind k, float measured) {
     float n = normal(k);
     if (!std::isfinite(n) || !std::isfinite(measured)) return false;
@@ -49,6 +43,10 @@ public:
         bool better = k == K_COOLDOWN ? measured < f.measured : measured > f.measured;
         if (!f.count || better) f.measured = measured;
         f.kind = k, f.normal = normal(k), f.count++;
+    }
+    void peak(Kind k, float measured) {
+        auto f = found.find(k);
+        if (f == found.end() || measured > f->second.measured + 1) sample(k, measured);
     }
     void event(Kind k, float measured = 0) {
         Finding& f = found[k];
@@ -95,7 +93,7 @@ inline std::string describe(const Finding& f) {
     case K_WALLRUN: return "Wall-ran " + v + " m/s (normal up to " + n + " m/s)" + times;
     case K_TELEPORT: return "Moved " + v + " m at once" + times;
     case K_NO_DAMAGE: return "Took " + std::to_string(f.count) + " hits, health never dropped";
-    case K_MAX_HEALTH: return "Max health " + v + " (normal " + n + ")" + times;
+    case K_MAX_HEALTH: return "Health " + v + " (normal up to " + n + ")" + times;
     case K_HEAL: return "Healed " + v + " without a medkit" + times;
     case K_COOLDOWN: return "Ability again after " + v + " s (normal " + n + " s)" + times;
     case K_SPITS: return v + " spits faster than their recharge" + times;
@@ -109,6 +107,17 @@ inline std::string describe(const Finding& f) {
 #if !FATRAINER_VISUALS
 inline std::mutex players_mx;
 inline std::map<uintptr_t, Tracker> players;
+inline std::map<uintptr_t, double> last_here;
+const double FORGET_SECONDS = 20;
+
+inline void keep_only(const std::vector<uintptr_t>& here, double now) {
+    for (uintptr_t p : here) last_here[p] = now;
+    for (auto it = players.begin(); it != players.end();) {
+        double seen = last_here.emplace(it->first, now).first->second;
+        it = now - seen > FORGET_SECONDS ? players.erase(it) : std::next(it);
+    }
+    for (auto it = last_here.begin(); it != last_here.end();) it = now - it->second > FORGET_SECONDS ? last_here.erase(it) : std::next(it);
+}
 #endif
 
 }

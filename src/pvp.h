@@ -264,6 +264,11 @@ inline detect::Kind detect_kind(Event e) {
     }
 }
 
+inline uintptr_t tracked(uintptr_t player) {
+    uintptr_t lp = cheats::logical_player(player);
+    return lp ? lp : player;
+}
+
 inline void measure_grab(uintptr_t controller, uintptr_t message, uintptr_t me) {
     uintptr_t owner = game::rdv<uintptr_t>(message + MSG_OWNER), target = game::rdv<uintptr_t>(message + MSG_TARGET);
     detect::Kind k = detect_kind(grab_event(game::rdv<int>(message + MSG_KIND)));
@@ -274,7 +279,27 @@ inline void measure_grab(uintptr_t controller, uintptr_t message, uintptr_t me) 
         return;
     float d = cheats::distance(a, b);
     std::lock_guard<std::mutex> l(detect::players_mx);
-    detect::players[owner].sample(k, d);
+    detect::players[tracked(owner)].sample(k, d);
+}
+
+inline void watch_players() {
+    const DWORD EVERY_MS = 250;
+    static DWORD at = 0;
+    if (GetTickCount() - at < EVERY_MS) return;
+    at = GetTickCount();
+    std::vector<cheats::EspTarget> seen;
+    {
+        std::lock_guard<std::mutex> l(cheats::esp_mx);
+        seen = cheats::seen_players;
+    }
+    auto here = cheats::logical_players();
+    std::lock_guard<std::mutex> l(detect::players_mx);
+    for (auto& t : seen) {
+        uintptr_t who = tracked(t.p);
+        here.push_back(who);
+        if (detect::over(detect::K_MAX_HEALTH, t.health)) detect::players[who].peak(detect::K_MAX_HEALTH, t.health);
+    }
+    detect::keep_only(here, cheats::now_seconds());
 }
 
 const double DODGED_HOLD = 1.0, AGAIN_GAP = 0.6;

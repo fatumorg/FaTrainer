@@ -54,6 +54,20 @@ const float RAINBOW_FASTEST = 0.5f, RAINBOW_SLOWEST = 60.0f, RAINBOW_DEFAULT = 6
 const float FOV_MIN = 0.6f, FOV_MAX = 2.0f;
 inline const char STEAM_LANGUAGE[] = "steam";
 
+const int PICTURE_VALUES = 8;
+struct PictureValue { const char* label; float neutral, low, high; };
+inline const PictureValue PICTURE[PICTURE_VALUES] = {{"Saturation", 1, 0, 3}, {"Contrast", 1, 0.5f, 2}, {"Brightness", 1, 0.3f, 2.5f}, {"Gamma", 1, 0.4f, 2.5f},
+                                                     {"Warmth", 0, -1, 1}, {"Tint", 0, -1, 1}, {"Sharpness", 0, 0, 2}, {"Dark edges", 0, 0, 1}};
+struct Picture {
+    bool on = false;
+    float values[PICTURE_VALUES] = {1, 1, 1, 1, 0, 0, 0, 0};
+    bool neutral() const {
+        for (int i = 0; i < PICTURE_VALUES; i++)
+            if (std::fabs(values[i] - PICTURE[i].neutral) > 0.004f) return false;
+        return true;
+    }
+};
+
 struct LegacyHudPart { const char* key; std::vector<const char*> parts; };
 inline const LegacyHudPart LEGACY_HUD_PARTS[] = {
     {"health", {"health", "level", "boosters", "medkits"}},
@@ -177,6 +191,7 @@ struct Config {
     std::string game_language, voice_language, subtitle_language;
     std::map<std::string, std::string> kind_languages;
     float fov = 1.0f;
+    Picture picture;
     Look look;
     Pvp pvp;
 };
@@ -435,6 +450,14 @@ inline bool read_visual_line(const std::string& k, const std::string& v) {
         if (sscanf(v.c_str(), "%f,%f,%f,%f,%f,%f", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) == 6)
             memcpy(cfg.rope.ready, c, sizeof cfg.rope.ready), memcpy(cfg.rope.blocked, c + 3, sizeof cfg.rope.blocked);
     }
+    else if (k == "picture") {
+        Picture p;
+        p.on = atoi(v.c_str()) != 0;
+        const char* rest = strchr(v.c_str(), ',');
+        for (int i = 0; i < PICTURE_VALUES && rest; i++, rest = strchr(rest + 1, ','))
+            if (float f; read_float(rest + 1, f)) p.values[i] = std::clamp(f, PICTURE[i].low, PICTURE[i].high);
+        cfg.picture = p;
+    }
     else if (k == "health_100") cfg.health_100 = v == "1";
     else if (k == "custom_textures") cfg.custom_textures = v == "1";
     else if (k == "hud_keep") cfg.hud_keep = v == "1" ? ALL_FADING & ~(1u << FADING_STAMINA) : 0;
@@ -481,6 +504,9 @@ inline std::string visual_lines() {
     add("rope_reticle_states=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", rope.ready[0], rope.ready[1], rope.ready[2], rope.blocked[0], rope.blocked[1], rope.blocked[2]);
     add("health_100=%d\ncustom_textures=%d\nhud_never_fades=%u\nhide_level_number=%d\n", (int)cfg.health_100, (int)cfg.custom_textures, cfg.hud_keep, (int)cfg.hide_level_number);
     if (cfg.fov != 1.0f) add("fov=%.2f\n", cfg.fov);
+    add("picture=%d", (int)cfg.picture.on);
+    for (float value : cfg.picture.values) add(",%.2f", value);
+    out += "\n";
     add("all_resolutions=%d\n", (int)cfg.all_resolutions);
     return out;
 }
@@ -490,6 +516,7 @@ inline void reset_visuals() {
     cfg.esp = fresh.esp, cfg.uv = fresh.uv, cfg.hunter_glow = fresh.hunter_glow, cfg.hud_tint = fresh.hud_tint, cfg.crosshair = fresh.crosshair;
     cfg.rope = fresh.rope, cfg.health_100 = fresh.health_100, cfg.custom_textures = fresh.custom_textures;
     cfg.hud_keep = fresh.hud_keep, cfg.hide_level_number = fresh.hide_level_number;
+    cfg.picture = fresh.picture;
     cfg.fov = fresh.fov, cfg.all_resolutions = fresh.all_resolutions;
     cfg.hud_parts.clear(), cfg.survivor_glow.clear(), cfg.btz_colors.clear();
     for (auto it = cfg.rainbow.begin(); it != cfg.rainbow.end();) it = it->first == "accent" ? std::next(it) : cfg.rainbow.erase(it);

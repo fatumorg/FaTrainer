@@ -2092,6 +2092,40 @@ inline bool health_card() {
     return changed;
 }
 
+inline bool picture_card() {
+    struct Preset { const char* name; float values[config::PICTURE_VALUES]; };
+    static const Preset PRESETS[] = {{"Vivid", {1.5f, 1.1f, 1.0f, 1.0f, 0, 0, 0.3f, 0}}, {"Film", {0.8f, 1.15f, 1.0f, 0.95f, 0.15f, 0, 0, 0.4f}},
+                                     {"Cold", {0.85f, 1.1f, 1.0f, 1.0f, -0.4f, 0, 0.2f, 0.2f}}, {"Bright nights", {1.1f, 1.0f, 1.2f, 1.6f, 0, 0, 0, 0}},
+                                     {"Black and white", {0, 1.2f, 1.0f, 1.0f, 0, 0, 0.2f, 0.3f}}};
+    auto& p = config::cfg.picture;
+    begin_card("picture", "PICTURE COLORS");
+    bool changed = switch_row("Change the game's colors", "Changes the finished picture, with the game's HUD. This menu keeps its colors.", p.on);
+    for (auto& preset : PRESETS) {
+        float w = ImGui::CalcTextSize(preset.name).x + S(28);
+        if (&preset != PRESETS) same_line_if_room(w, S(8));
+        if (ImGui::Button(preset.name, {w, 0})) memcpy(p.values, preset.values, sizeof p.values), p.on = changed = true;
+    }
+    ImGui::Dummy({0, S(4)});
+    ImGui::BeginDisabled(!p.on);
+    for (int i = 0; i < config::PICTURE_VALUES; i++) {
+        auto& about = config::PICTURE[i];
+        ImGui::PushID(i);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(about.label);
+        beside_label(S(150), S(262));
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - S(96));
+        float percent = p.values[i] * 100;
+        if (ImGui::SliderFloat("##value", &percent, about.low * 100, about.high * 100, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) p.values[i] = std::round(percent) / 100, changed = true;
+        ImGui::SameLine(0, S(8));
+        if (ImGui::Button("Reset", {-1, 0})) p.values[i] = about.neutral, changed = true;
+        ImGui::PopID();
+    }
+    ImGui::EndDisabled();
+    note("Warmth goes from blue to orange, tint from green to pink.");
+    end_card();
+    return changed;
+}
+
 inline bool fov_card() {
     auto& c = config::cfg;
     bool changed = false;
@@ -2651,6 +2685,7 @@ inline void visuals_page() {
                          "The veins that light up when UV hits the Night Hunter glow in your own color.", config::cfg.hunter_glow,
                          "Only you see it: as a survivor on the hunter you hit, as the Night Hunter on your own arms. Glow scales how bright the veins get.");
     changed |= fov_card();
+    changed |= picture_card();
     changed |= screen_card();
     changed |= hud_colors_card();
     changed |= health_card();

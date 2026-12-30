@@ -272,7 +272,7 @@ inline std::string visual_summary(const std::string& name) {
     struct Part { const char* key; const char* label; bool keyed; };
     static const Part PARTS[] = {{"esp", "Player ESP", false}, {"uv_light", "UV light", false}, {"hunter_glow", "Night Hunter glow", false},
                                  {"hud_tint", "HUD tint", false}, {"hud", "HUD colors", true}, {"crosshair", "Crosshair", false},
-                                 {"rope_reticle", "Grappling hook reticle", false}, {"health_100", "Health out of 100", false}, {"custom_textures", "Custom textures", false},
+                                 {"rope_reticle", "Grappling hook reticle", false}, {"health_100", "Health out of 100", false}, {"custom_textures", "Custom textures", false}, {"picture", "Picture colors", false},
                                  {"hud_keep", "HUD always visible", false}, {"hud_never_fades", "HUD always visible", false}, {"hide_level_number", "Level number hidden", false},
                                  {"survivor_glow", "Survivor glow", true}, {"btz_color", "Night Hunter colors", true}};
     std::vector<std::string> parts;

@@ -1,15 +1,15 @@
 #pragma once
 #include <windows.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <vector>
 #include <mutex>
 #include <string>
 #include "game.h"
 
 namespace announce {
-
-// What a FaTrainer game tells the others in the match: "FTR1|<version>|<edition>". Anything else is dropped.
 struct Peer { std::string version, edition; };
 
 const char* const PREFIX = "FTR1|";
@@ -32,11 +32,6 @@ inline bool decode(const std::string& wire, Peer& out) {
 }
 
 inline std::string badge(const Peer& p) { return "FaTrainer " + p.version + " \xC2\xB7 " + p.edition + " Version"; }
-
-// The channel: a member attribute KEY in the game's own Epic Online Services lobby (the engine's sessions are EOS
-// lobbies, not Steam lobbies). Every player in the session can read it, the stock game never looks at the key, and it
-// changes nothing in the match. EOS is not thread-safe, so everything runs inside the game's own EOS_Platform_Tick.
-// Option structs and ApiVersion 1 are the ones the engine itself passes (engine 1806d5f24, 1806a94b5, 1806bc5aa).
 const char* const KEY = "fatrainer";
 const char* const EOS_DLL = "EOSSDK-Win64-Shipping.dll";
 const DWORD RESEND_MS = 30000, TICK_MS = 2000;
@@ -75,7 +70,8 @@ inline Eos eos;
 inline std::mutex lobby_mx;
 inline void* lobby_interface = nullptr;
 inline void* local_user = nullptr;
-inline std::string lobby_id;
+const size_t MAX_LOBBIES = 8;
+inline std::vector<std::string> lobbies;
 inline std::string wire_out;
 inline std::vector<Member> lobby_members;
 inline void (*log_line)(const char*, ...) = nullptr;
@@ -83,8 +79,11 @@ inline void (*log_line)(const char*, ...) = nullptr;
 inline void remember(void* iface, const char* lobby, void* user) {
     if (!iface || !lobby || !user) return;
     std::lock_guard<std::mutex> l(lobby_mx);
-    if (lobby_id != lobby && log_line) log_line("announce: in an EOS lobby");
-    lobby_interface = iface, lobby_id = lobby, local_user = user;
+    lobby_interface = iface, local_user = user;
+    if (std::find(lobbies.begin(), lobbies.end(), lobby) != lobbies.end()) return;
+    lobbies.push_back(lobby);
+    if (lobbies.size() > MAX_LOBBIES) lobbies.erase(lobbies.begin());
+    if (log_line) log_line("announce: in an EOS lobby, %zu known", lobbies.size());
 }
 
 inline int copy_details_hook(void* iface, const LobbyIdOptions* o, void** out) {
@@ -99,62 +98,84 @@ inline int update_modification_hook(void* iface, const ModificationOptions* o, v
 
 inline void update_done(const void*) {}
 
+inline bool send_to(void* iface, void* user, const std::string& lobby, const std::string& wire) {
+    ModificationOptions mo{1, user, lobby.c_str()};
+    void* modification = nullptr;
+    if (eos.update_modification(iface, &mo, &modification) != EOS_SUCCESS || !modification) return false;
+    AttributeData data{1, KEY, {}, TYPE_STRING};
+    data.value.text = wire.c_str();
+    AddMemberAttributeOptions ao{1, &data, VISIBILITY_PUBLIC};
+    if (eos.add_member_attribute(modification, &ao) == EOS_SUCCESS) {
+        UpdateLobbyOptions uo{1, modification};
+        eos.update_lobby(iface, &uo, nullptr, &update_done);
+    }
+    eos.modification_release(modification);
+    return true;
+}
+
+inline bool read_members(void* iface, void* user, const std::string& lobby, std::vector<Member>& out) {
+    LobbyIdOptions co{1, lobby.c_str(), user};
+    void* details = nullptr;
+    if (eos.copy_details(iface, &co, &details) != EOS_SUCCESS || !details) return false;
+    MemberCountOptions mc{1};
+    OwnerOptions oo{1};
+    void* owner = eos.owner(details, &oo);
+    uint32_t n = eos.member_count(details, &mc);
+    for (uint32_t i = 0; i < n && i < MAX_MEMBERS; i++) {
+        MemberByIndexOptions mi{1, i};
+        Member m{};
+        m.user = eos.member_by_index(details, &mi);
+        m.owner = m.user && m.user == owner, m.you = m.user == user;
+        char id[USER_ID_SIZE] = "";
+        int32_t size = sizeof id;
+        if (m.user && eos.user_id_text && eos.user_id_text(m.user, id, &size) == EOS_SUCCESS) m.id = id;
+        CopyMemberAttributeOptions ca{1, m.user, KEY};
+        Attribute* a = nullptr;
+        if (m.user && eos.copy_member_attribute(details, &ca, &a) == EOS_SUCCESS && a) {
+            if (a->data && a->data->type == TYPE_STRING && a->data->value.text) m.fatrainer = decode(a->data->value.text, m.peer);
+            eos.attribute_release(a);
+        }
+        out.push_back(m);
+    }
+    eos.details_release(details);
+    return true;
+}
+
+inline void merge_members(std::vector<Member>& all, const std::vector<Member>& more) {
+    for (auto& m : more) {
+        auto same = std::find_if(all.begin(), all.end(), [&](const Member& a) { return a.user == m.user; });
+        if (same == all.end()) all.push_back(m);
+        else if (m.fatrainer && !same->fatrainer) same->fatrainer = true, same->peer = m.peer;
+    }
+}
+
 inline void send_and_read() {
     void* iface;
     void* user;
-    std::string lobby, wire;
+    std::vector<std::string> known;
+    std::string wire;
     {
         std::lock_guard<std::mutex> l(lobby_mx);
-        iface = lobby_interface, user = local_user, lobby = lobby_id, wire = wire_out;
+        iface = lobby_interface, user = local_user, known = lobbies, wire = wire_out;
     }
-    if (!iface || lobby.empty() || wire.empty()) return;
-    static DWORD last_sent = 0;
-    static std::string sent_to;
-    if (sent_to != lobby || GetTickCount() - last_sent > RESEND_MS) {
-        ModificationOptions mo{1, user, lobby.c_str()};
-        void* modification = nullptr;
-        if (eos.update_modification(iface, &mo, &modification) == EOS_SUCCESS && modification) {
-            AttributeData data{1, KEY, {}, TYPE_STRING};
-            data.value.text = wire.c_str();
-            AddMemberAttributeOptions ao{1, &data, VISIBILITY_PUBLIC};
-            if (eos.add_member_attribute(modification, &ao) == EOS_SUCCESS) {
-                UpdateLobbyOptions uo{1, modification};
-                eos.update_lobby(iface, &uo, nullptr, &update_done);
-            }
-            eos.modification_release(modification);
-        }
-        sent_to = lobby, last_sent = GetTickCount();
-    }
+    if (!iface || known.empty() || wire.empty()) return;
+    static std::map<std::string, DWORD> sent;
+    std::vector<Member> all;
+    std::vector<std::string> left;
+    for (auto lobby = known.rbegin(); lobby != known.rend(); ++lobby) {
+        auto last = sent.find(*lobby);
+        bool here = true;
+        if (last == sent.end() || GetTickCount() - last->second > RESEND_MS) here = send_to(iface, user, *lobby, wire), sent[*lobby] = GetTickCount();
 #if !FATRAINER_VISUALS
-    LobbyIdOptions co{1, lobby.c_str(), user};
-    void* details = nullptr;
-    std::vector<Member> out;
-    if (eos.copy_details(iface, &co, &details) == EOS_SUCCESS && details) {
-        MemberCountOptions mc{1};
-        OwnerOptions oo{1};
-        void* owner = eos.owner(details, &oo);
-        uint32_t n = eos.member_count(details, &mc);
-        for (uint32_t i = 0; i < n && i < MAX_MEMBERS; i++) {
-            MemberByIndexOptions mi{1, i};
-            Member m{};
-            m.user = eos.member_by_index(details, &mi);
-            m.owner = m.user && m.user == owner, m.you = m.user == user;
-            char id[USER_ID_SIZE] = "";
-            int32_t size = sizeof id;
-            if (m.user && eos.user_id_text && eos.user_id_text(m.user, id, &size) == EOS_SUCCESS) m.id = id;
-            CopyMemberAttributeOptions ca{1, m.user, KEY};
-            Attribute* a = nullptr;
-            if (m.user && eos.copy_member_attribute(details, &ca, &a) == EOS_SUCCESS && a) {
-                if (a->data && a->data->type == TYPE_STRING && a->data->value.text) m.fatrainer = decode(a->data->value.text, m.peer);
-                eos.attribute_release(a);
-            }
-            out.push_back(m);
-        }
-        eos.details_release(details);
+        std::vector<Member> members;
+        here = read_members(iface, user, *lobby, members);
+        merge_members(all, members);
+#endif
+        if (!here) left.push_back(*lobby), sent.erase(*lobby);
     }
     std::lock_guard<std::mutex> l(lobby_mx);
-    lobby_members.swap(out);
-#endif
+    for (auto& gone : left) lobbies.erase(std::remove(lobbies.begin(), lobbies.end(), gone), lobbies.end());
+    lobby_members.swap(all);
 }
 
 inline void platform_tick_hook(void* platform) {

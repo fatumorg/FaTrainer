@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0 b41
+
+Lobby Update
+
+- New: Picture colors on the Visuals page. Saturation, contrast, brightness, gamma, warmth, tint, sharpness and dark edges for the whole game, with five presets. The menu keeps its own colors.
+- Fixed: a crash when an item dropped by another player, for example when they die, arrives with an item type your game does not know. Such an item now shows up as gauze.
+- Fixed: the Lobby page could miss players who run FaTrainer when the game was in more than one online lobby at once. FaTrainer now announces itself and looks in all of them.
+- Fixed: a new player could inherit the Probably cheating notice of a player who had left.
+- New: Probably cheating also notices players with more health than the game allows.
+- This is a beta build. Everything was checked by the self test and against the game's files, not in a running game.
+
 ## 3.0 b40
 
 Lobby Update
