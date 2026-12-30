@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0 b42
+
+Lobby Update
+
+- New: Click a picture on the screen, in Custom textures on the Visuals page. The menu steps aside, the picture under the mouse is outlined, and a click opens it in the editor. Scroll to reach pictures behind it.
+- New: rename weapons and other items right in their Edit window. Only you see the name.
+- Changed: FaTrainer now waits 15 seconds before it announces itself in a lobby, so it stays out of the way while the game joins.
+- New: fatrainer.log notes why joining another player failed: the lobby's answer and how the connection ended.
+- This is a beta build. Everything was checked by the self test and against the game's files, not in a running game.
+
 ## 3.0 b41
 
 Lobby Update

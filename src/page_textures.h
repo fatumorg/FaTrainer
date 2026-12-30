@@ -13,6 +13,7 @@ struct TextureEditor {
     bool open = false, stroking = false, unsaved = false;
 };
 inline TextureEditor texture_editor;
+inline bool g_picking = false, g_show_editor = false;
 
 inline uint32_t pen_color(const TextureEditor& e) {
     if (e.tool == ERASER) return 0;
@@ -90,6 +91,7 @@ inline void picture_editor() {
     char title[192];
     snprintf(title, sizeof title, "%s  %d x %d", e.picture.name.c_str(), e.image.w, e.image.h);
     ImGui::TextUnformatted(title);
+    if (std::exchange(g_show_editor, false)) ImGui::SetScrollHereY(0);
     picture_canvas(e);
     ImGui::Dummy({0, S(4)});
     static const char* TOOLS[PEN_TOOLS] = {"Pen", "Eraser", "Fill", "Pick color"};
@@ -149,6 +151,19 @@ inline std::string emblem_levels(const std::string& name) {
     return tier < (int)std::size(LEVELS) ? LEVELS[tier] : "";
 }
 
+inline void pick_picture(const std::string& name) {
+    std::string key = textures::file_key(name);
+    g_picking = false;
+    for (bool hud : {true, false})
+        for (auto& f : textures::list_pictures(hud))
+            if (textures::file_key(f.name) == key) {
+                open_picture(f);
+                g_show_editor = texture_editor.open;
+                return;
+            }
+    toast("The game draws " + name + " in a way that cannot be replaced");
+}
+
 inline bool textures_card() {
     using textures::Found;
     static std::vector<Found> list;
@@ -161,6 +176,7 @@ inline bool textures_card() {
     bool changed = switch_row("Custom textures", "Replaces the game's pictures with your own. Only you see them.", on);
     changed |= switch_row("Hide the legend level number", "Removes the number next to the legend level picture in the HUD, the player list and the skills menu.", config::cfg.hide_level_number);
     static const char* SOURCES[] = {"HUD and menus", "Game world"};
+    if (accent_button("Click a picture on the screen")) g_picking = true;
     segmented("source", SOURCES, 2, source, ImGui::GetContentRegionAvail().x);
     if (source == 0) {
         struct Quick { const char* label; const char* text; };

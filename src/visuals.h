@@ -198,6 +198,9 @@ struct Ui {
     void(__fastcall* set_visible)(uintptr_t element, bool visible) = nullptr;
     float*(__fastcall* get_place)(uintptr_t element, float* out) = nullptr;
     void(__fastcall* set_place)(uintptr_t element, const float* place) = nullptr;
+    void(__fastcall* mouse_to_local)(uintptr_t element, float x, float y, float* local_x, float* local_y) = nullptr;
+    float*(__fastcall* own_size)(uintptr_t element, float* out) = nullptr;
+    std::string (*picture_of)(uintptr_t element) = nullptr;
 };
 
 inline Ui ui;
@@ -814,6 +817,76 @@ inline int engine_kind_of(uintptr_t element, uintptr_t* at) {
     return it->second.first;
 }
 
+inline uintptr_t(__fastcall* texture_name)(uintptr_t image) = nullptr;
+
+inline std::string engine_picture_of(uintptr_t element) {
+    static std::map<uintptr_t, int> images;
+    uintptr_t vt = rdv<uintptr_t>(element);
+    auto it = images.find(vt);
+    if (it == images.end()) {
+        uintptr_t base = module_of(vt);
+        it = images.emplace(vt, base ? game::base_offset(base, vt, "IUIImage") : -1).first;
+    }
+    if (it->second < 0 || !texture_name || !rdv<uintptr_t>(element + it->second + UI_ENGINE_OBJECT)) return "";
+    uintptr_t text = rdv<uintptr_t>(texture_name(element + it->second));
+    char name[128] = {};
+    for (int i = 0; i < (int)sizeof name - 1 && game::rd(text + i, name + i, 1) && name[i]; i++) {}
+    return name;
+}
+
+struct PictureHit { std::string name; float corners[4][2]; float area; };
+
+inline bool corners_of(uintptr_t element, float x, float y, PictureHit& hit) {
+    const float STEP = 100;
+    float size[3] = {}, o[2], a[2], b[2];
+    ui.own_size(element, size);
+    ui.mouse_to_local(element, x, y, &o[0], &o[1]);
+    if (!(o[0] >= 0 && o[1] >= 0 && o[0] < size[0] && o[1] < size[1])) return false;
+    ui.mouse_to_local(element, x + STEP, y, &a[0], &a[1]);
+    ui.mouse_to_local(element, x, y + STEP, &b[0], &b[1]);
+    float ax = (a[0] - o[0]) / STEP, ay = (a[1] - o[1]) / STEP, bx = (b[0] - o[0]) / STEP, by = (b[1] - o[1]) / STEP, det = ax * by - ay * bx;
+    if (!(fabsf(det) > 1e-9f)) return false;
+    for (int i = 0; i < 4; i++) {
+        float dx = (i == 1 || i == 2 ? size[0] : 0) - o[0], dy = (i >= 2 ? size[1] : 0) - o[1];
+        hit.corners[i][0] = x + (dx * by - dy * bx) / det, hit.corners[i][1] = y + (dy * ax - dx * ay) / det;
+    }
+    hit.area = size[0] * size[1] / fabsf(det);
+    return true;
+}
+
+inline void find_pictures_at(uintptr_t element, float x, float y, int depth, std::vector<PictureHit>& out) {
+    const float SEEN = 0.02f;
+    if (depth > HUD_MAX_DEPTH || !ui_alive(element) || !ui.visible(element) || ui.get_opacity(element) < SEEN) return;
+    PictureHit hit;
+    hit.name = ui.picture_of(element);
+    if (!hit.name.empty() && corners_of(element, x, y, hit)) out.push_back(hit);
+    for (int i = 0, n = ui.children_count(element); i < n && i < HUD_MAX_ELEMENTS; i++)
+        if (uintptr_t c = ui.child(element, i)) find_pictures_at(c, x, y, depth + 1, out);
+}
+
+inline bool live_screens(std::vector<uintptr_t>& out);
+
+inline uintptr_t element_of_screen(uintptr_t screen) {
+    static std::map<uintptr_t, int> offsets;
+    uintptr_t vt = rdv<uintptr_t>(screen);
+    auto it = offsets.find(vt);
+    if (it == offsets.end()) {
+        uintptr_t base = module_of(vt);
+        it = offsets.emplace(vt, base ? game::base_offset(base, vt, "IUIElement") : -1).first;
+    }
+    return it->second < 0 ? 0 : screen + it->second;
+}
+
+inline bool pictures_at(float x, float y, std::vector<PictureHit>& out) {
+    std::vector<uintptr_t> screens;
+    if (!ui.mouse_to_local || !ui.own_size || !ui.picture_of || !ui.visible || !ui.get_opacity || !live_screens(screens)) return false;
+    out.clear();
+    for (uintptr_t s : screens)
+        if (uintptr_t element = element_of_screen(s)) find_pictures_at(element, x, y, 0, out);
+    std::stable_sort(out.begin(), out.end(), [](const PictureHit& a, const PictureHit& b) { return a.area < b.area; });
+    return true;
+}
+
 inline uintptr_t engine_vtable_of(uintptr_t element) { return rdv<uintptr_t>(element); }
 
 const int TEXT_ALPHA = 0x390;
@@ -894,6 +967,10 @@ inline bool locate_engine(HMODULE engine) {
     ui.set_visible = (decltype(ui.set_visible))get("?SetVisible@IUIElement@@QEAAX_N@Z");
     ui.get_place = (decltype(ui.get_place))get("?GetRelativePos@IUIElement@@QEBA?AVvec3@@XZ");
     ui.set_place = (decltype(ui.set_place))get("?SetRelativePos@IUIElement@@QEAAXAEBVvec3@@@Z");
+    ui.mouse_to_local = (decltype(ui.mouse_to_local))get("?MouseToUILocalSpace@IUIElement@@QEAAXMMAEAM0@Z");
+    ui.own_size = (decltype(ui.own_size))get("?GetUnscaledSize@IUIElement@@QEBA?AVvec3@@XZ");
+    texture_name = (decltype(texture_name))get("?GetTextureName@IUIImage@@QEAAAEBV?$string_base@D@ttl@@XZ");
+    ui.picture_of = engine_picture_of;
     ui.name_of = engine_name_of, ui.kind_of = engine_kind_of, ui.vtable_of = engine_vtable_of, ui.text_alpha = engine_text_alpha;
     set_raw_text = (decltype(set_raw_text))get("?SetText@IUIText@@UEAAXAEBV?$string_base@D@ttl@@@Z");
     list_objects = (decltype(list_objects))get("?FindAllGuiObjects@IUIManager@@SA_NAEAV?$vectorm@$0EN@PEAVIObject@gui@@@ttl@@PEBVCRTTI@@@Z");
@@ -1968,6 +2045,11 @@ inline int callouts_used(const std::map<std::string, std::string>& texts, const 
         n += it != texts.end() && it->second == text;
     }
     return n;
+}
+
+inline std::string own_item_name(const std::string& id, const std::string& otherwise) {
+    auto mine = config::cfg.texts.find(id + "_N");
+    return mine == config::cfg.texts.end() ? otherwise : without_colors(mine->second);
 }
 
 struct TextRow { std::string key, shown, english, haystack; int kind; };

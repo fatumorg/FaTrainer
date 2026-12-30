@@ -495,7 +495,9 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (g_ready) visuals::keep_hud(logf);
     if (g_ready) textures::keep();
     bool previewing = g_ready && menu::previewing();
-    float shown = g_ready ? menu::presence(g_open && !previewing) : 0;
+    if (!g_open) menu::g_picking = false;
+    bool picking = g_ready && menu::g_picking;
+    float shown = g_ready ? menu::presence(g_open && !previewing && !picking) : 0;
     float notice = g_outdated.empty() ? 0 : update_notice_alpha();
     bool toast_only = g_ready && shown <= 0 && toast_showing();
     bool crosshair = g_ready && config::cfg.crosshair.on && visuals::game_crosshair_shown();
@@ -516,7 +518,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
         const char* names[] = {"off", "starting", "hidden from recordings", "exclusive fullscreen, not hidden", "not supported here, not hidden"};
         logf("obs spoof: %s", names[now]), obs_state = now;
     }
-    bool drawing = shown > 0 || esp || aim_circle || notice > 0 || toast_only || crosshair || rope >= 0 || previewing || wheel || active_list;
+    bool drawing = shown > 0 || esp || aim_circle || notice > 0 || toast_only || crosshair || rope >= 0 || previewing || picking || wheel || active_list;
     if (apart && !drawing) obs::draw(g_dev, g_ctx, nullptr, nullptr);
     if (g_ready && drawing) {
         ImGuiIO& io = ImGui::GetIO();
@@ -544,8 +546,9 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
         if (active_list) menu::draw_active_list();
         if (wheel) menu::draw_wheel(g_wheel_held || menu::g_wheel_sample);
 #endif
-        if (shown > 0) menu::draw(shown, g_open && !previewing);
+        if (shown > 0) menu::draw(shown, g_open && !previewing && !picking);
         if (previewing) menu::draw_preview();
+        if (picking) menu::draw_picking();
         if (toast_only) menu::draw_toast();
         if (notice > 0) menu::draw_update_notice(g_outdated, notice, g_build == menu::NOTICE_UPDATE ? menu::NOTICE_OLDER : g_build.load());
         render_overlay(sc, apart, &recorded);

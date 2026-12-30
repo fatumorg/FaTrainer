@@ -928,6 +928,37 @@ inline bool has_own_stat(int stat) {
     return !g_edit_info || !std::isnan(game_value(stat)) || edited(stat);
 }
 
+inline void name_editor() {
+    static std::string editing;
+    static char draft[256] = "";
+    const std::string key = g_edit_id + "_N";
+    auto all = visuals::rows();
+    if (!all) return;
+    auto row = all->index.find(key);
+    if (row == all->index.end()) return;
+    auto& texts = config::cfg.texts;
+    auto& r = all->rows[row->second];
+    auto mine = texts.find(key);
+    if (editing != key || ImGui::IsWindowAppearing()) editing = key, snprintf(draft, sizeof draft, "%s", mine != texts.end() ? mine->second.c_str() : r.shown.c_str());
+    caps("NAME");
+    float button = text_fit(S(90), {"Rename", "Reset"}), gap = S(8);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - (button + gap) * 2);
+    bool enter = ImGui::InputText("##item_name", draft, sizeof draft, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine(0, gap);
+    ImGui::BeginDisabled(!draft[0]);
+    if (ImGui::Button("Rename", {button, 0}) || (enter && draft[0])) {
+        if (visuals::safe_format(draft, r.english)) texts[key] = draft, save_config(), toast("Renamed to " + visuals::without_colors(draft));
+        else toast("Write a percent sign as %%. Nothing was saved.");
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, gap);
+    ImGui::BeginDisabled(!texts.count(key));
+    if (ImGui::Button("Reset", {button, 0})) texts.erase(key), save_config(), editing.clear();
+    ImGui::EndDisabled();
+    note("Every item of this type gets the name. Only you see it.");
+    ImGui::Dummy({0, S(8)});
+}
+
 inline void editor_popup() {
     if (g_edit_request) {
         ImGui::OpenPopup("Edit weapon");
@@ -944,7 +975,7 @@ inline void editor_popup() {
     }
     Cat cat = category(g_edit_id.c_str());
     ImGui::PushFont(f_head);
-    ImGui::TextUnformatted(g_edit_name.empty() ? g_edit_id.c_str() : g_edit_name.c_str());
+    ImGui::TextUnformatted(visuals::own_item_name(g_edit_id, g_edit_name.empty() ? g_edit_id : g_edit_name).c_str());
     ImGui::PopFont();
     caps(cat.label, cat.color);
     label(g_edit_id.c_str());
@@ -954,6 +985,7 @@ inline void editor_popup() {
     std::vector<const EditRow*> rows;
     for (auto& r : EDIT_ROWS)
         if (has_own_stat(r.stat)) rows.push_back(&r);
+    name_editor();
     if (!rows.empty()) {
         caps("STATS, EVERY ONE OF THIS TYPE");
         ImGui::Dummy({0, S(2)});
@@ -1032,11 +1064,11 @@ inline void inventory_page(game::Kind kind) {
         for (size_t j = 0; j < inv.items.size(); j++) {
             auto& it = inv.items[j];
             const char* id = it.info ? it.info->id : "";
-            if (!f.empty() && lower(it.name + " " + id).find(f) == std::string::npos) continue;
+            if (!f.empty() && lower(visuals::own_item_name(id, it.name) + " " + it.name + " " + id).find(f) == std::string::npos) continue;
             ImGui::PushID((int)(i * 10000 + j));
             ImGui::TableNextRow(0, item_row_height());
             ImGui::TableNextColumn();
-            item_label(it.name.c_str(), id);
+            item_label(visuals::own_item_name(id, it.name).c_str(), id);
             if (!stacked) ImGui::TableNextColumn();
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + S(6));
             int v = game::count(it);
@@ -3653,6 +3685,47 @@ inline void draw(float shown_raw, bool open) {
     draw_toast();
     static const bool cursor = getenv("DLT_NO_CURSOR") == nullptr;
     if (open && cursor) draw_cursor();
+}
+
+inline void draw_picking() {
+    const DWORD LOOK_MS = 50;
+    static DWORD looked_at = 0;
+    static std::vector<visuals::PictureHit> hits;
+    static std::string under;
+    static int chosen = 0;
+    ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        g_picking = false;
+        return;
+    }
+    if (GetTickCount() - looked_at > LOOK_MS && visuals::pictures_at(io.MousePos.x, io.MousePos.y, hits)) {
+        looked_at = GetTickCount();
+        std::string now;
+        for (auto& h : hits) now += h.name + "\n";
+        if (now != under) under = now, chosen = 0;
+    }
+    int count = (int)hits.size();
+    if (count && io.MouseWheel != 0) chosen = (chosen + (io.MouseWheel < 0 ? 1 : count - 1)) % count;
+    auto* dl = ImGui::GetForegroundDrawList();
+    float size = font_size(f_strong), small = font_size(f_small), pad = S(12);
+    std::string head = "Click a picture to change it", more = "Right click or Esc to go back";
+    if (count) {
+        auto& h = hits[std::min(chosen, count - 1)];
+        ImVec2 q[4];
+        for (int i = 0; i < 4; i++) q[i] = {h.corners[i][0], h.corners[i][1]};
+        dl->AddQuadFilled(q[0], q[1], q[2], q[3], C(T.accent, 0.18f));
+        dl->AddQuad(q[0], q[1], q[2], q[3], C(T.accent), S(2));
+        head = h.name;
+        if (count > 1) more = std::to_string(std::min(chosen, count - 1) + 1) + " of " + std::to_string(count) + " here, scroll for the next. " + more;
+    }
+    float w = std::max(f_strong->CalcTextSizeA(size, FLT_MAX, 0, head.c_str()).x, f_small->CalcTextSizeA(small, FLT_MAX, 0, more.c_str()).x) + pad * 2, high = size + small + S(5) + pad * 2;
+    ImVec2 at{std::max(0.0f, std::min(io.MousePos.x + S(24), io.DisplaySize.x - w)), io.MousePos.y + S(24) + high > io.DisplaySize.y ? io.MousePos.y - S(12) - high : io.MousePos.y + S(24)};
+    dl->AddRectFilled(at, {at.x + w, at.y + high}, C(T.ground, 0.94f), R(8));
+    dl->AddRect(at, {at.x + w, at.y + high}, C(T.accent, 0.5f), R(8));
+    dl->AddText(f_strong, size, {at.x + pad, at.y + pad}, C(T.text), head.c_str());
+    dl->AddText(f_small, small, {at.x + pad, at.y + pad + size + S(5)}, C(T.soft), more.c_str());
+    draw_cursor();
+    if (count && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) pick_picture(hits[std::min(chosen, count - 1)].name);
 }
 
 enum Notice { NOTICE_UPDATE, NOTICE_OLDER, NOTICE_BUILD_DOWNLOADING, NOTICE_BUILD_READY, NOTICE_BUILD_FAILED };

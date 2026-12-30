@@ -35,6 +35,7 @@ inline std::string badge(const Peer& p) { return "FaTrainer " + p.version + " \x
 const char* const KEY = "fatrainer";
 const char* const EOS_DLL = "EOSSDK-Win64-Shipping.dll";
 const DWORD RESEND_MS = 30000, TICK_MS = 2000;
+inline DWORD quiet_ms = 15000;
 const int MAX_MEMBERS = 16;
 struct Member { void* user; bool owner, you, fatrainer; Peer peer; std::string id; };
 
@@ -50,7 +51,18 @@ struct Attribute { int32_t api; AttributeData* data; int32_t visibility; };
 struct OwnerOptions { int32_t api; };
 const int32_t TYPE_STRING = 3, VISIBILITY_PUBLIC = 0, EOS_SUCCESS = 0, USER_ID_SIZE = 33;
 
+struct JoinResult { int32_t code; void* client; const char* lobby; };
+using JoinDone = void (*)(const JoinResult*);
+struct PeerNoticeOptions { int32_t api; void* user; const void* socket; };
+struct PeerClosed { void* client; void* user; void* peer; const void* socket; int32_t reason; };
+struct PeerConnected { void* client; void* user; void* peer; const void* socket; int32_t again, network; };
+
 struct Eos {
+    void (*join_lobby)(void*, const void*, void*, JoinDone) = nullptr;
+    const char* (*result_text)(int32_t) = nullptr;
+    void* (*peers_of)(void*) = nullptr;
+    uint64_t (*on_closed)(void*, const PeerNoticeOptions*, void*, void (*)(const PeerClosed*)) = nullptr;
+    uint64_t (*on_connected)(void*, const PeerNoticeOptions*, void*, void (*)(const PeerConnected*)) = nullptr;
     int (*copy_details)(void*, const LobbyIdOptions*, void**) = nullptr;
     int (*update_modification)(void*, const ModificationOptions*, void**) = nullptr;
     void (*platform_tick)(void*) = nullptr;
@@ -84,6 +96,61 @@ inline void remember(void* iface, const char* lobby, void* user) {
     lobbies.push_back(lobby);
     if (lobbies.size() > MAX_LOBBIES) lobbies.erase(lobbies.begin());
     if (log_line) log_line("announce: in an EOS lobby, %zu known", lobbies.size());
+}
+
+inline std::string clock_text() {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char b[16];
+    snprintf(b, sizeof b, "%02d:%02d:%02d", t.wHour, t.wMinute, t.wSecond);
+    return b;
+}
+
+inline const char* close_reason(int32_t reason) {
+    static const char* const REASONS[] = {"unknown", "closed by this game", "closed by the other player", "timed out", "too many connections", "invalid message",
+                                          "invalid data", "connection failed", "connection lost", "could not agree on a route", "unexpected error", "ignored"};
+    return reason >= 0 && reason < (int32_t)std::size(REASONS) ? REASONS[reason] : "unknown";
+}
+
+inline const char* route_name(int32_t network) { return network == 1 ? "directly" : network == 2 ? "through a relay" : "with no route"; }
+
+inline void peer_closed(const PeerClosed* c) {
+    if (c && log_line) log_line("join: %s connection to a player ended, %s (%d)", clock_text().c_str(), close_reason(c->reason), c->reason);
+}
+
+inline void peer_connected(const PeerConnected* c) {
+    if (c && log_line) log_line("join: %s connected to a player %s", clock_text().c_str(), route_name(c->network));
+}
+
+struct Joining { void* client; JoinDone done; };
+
+inline void join_done(const JoinResult* r) {
+    auto* j = (Joining*)r->client;
+    if (log_line) log_line("join: %s lobby answered %s (%d)", clock_text().c_str(), eos.result_text ? eos.result_text(r->code) : "", r->code);
+    JoinResult theirs = *r;
+    theirs.client = j->client;
+    if (j->done) j->done(&theirs);
+}
+
+inline void join_lobby_hook(void* iface, const void* options, void* client, JoinDone done) {
+    if (log_line) log_line("join: %s asking a lobby", clock_text().c_str());
+    eos.join_lobby(iface, options, new Joining{client, done}, &join_done);
+}
+
+inline void watch_peers(void* platform) {
+    static bool watching = false;
+    void* user;
+    {
+        std::lock_guard<std::mutex> l(lobby_mx);
+        user = local_user;
+    }
+    if (watching || !user || !eos.peers_of || !eos.on_closed || !eos.on_connected) return;
+    void* peers = eos.peers_of(platform);
+    if (!peers) return;
+    watching = true;
+    PeerNoticeOptions o{1, user, nullptr};
+    uint64_t closed = eos.on_closed(peers, &o, nullptr, &peer_closed), connected = eos.on_connected(peers, &o, nullptr, &peer_connected);
+    if (log_line) log_line("join: watching connections: %s", closed && connected ? "ok" : "refused");
 }
 
 inline int copy_details_hook(void* iface, const LobbyIdOptions* o, void** out) {
@@ -163,9 +230,9 @@ inline void send_and_read() {
     std::vector<Member> all;
     std::vector<std::string> left;
     for (auto lobby = known.rbegin(); lobby != known.rend(); ++lobby) {
-        auto last = sent.find(*lobby);
+        DWORD& last = sent.try_emplace(*lobby, GetTickCount() - RESEND_MS + quiet_ms).first->second;
         bool here = true;
-        if (last == sent.end() || GetTickCount() - last->second > RESEND_MS) here = send_to(iface, user, *lobby, wire), sent[*lobby] = GetTickCount();
+        if ((int32_t)(GetTickCount() - last) >= (int32_t)RESEND_MS) here = send_to(iface, user, *lobby, wire), last = GetTickCount();
 #if !FATRAINER_VISUALS
         std::vector<Member> members;
         here = read_members(iface, user, *lobby, members);
@@ -183,6 +250,7 @@ inline void platform_tick_hook(void* platform) {
     static DWORD last = 0;
     if (GetTickCount() - last < TICK_MS) return;
     last = GetTickCount();
+    watch_peers(platform);
     send_and_read();
 }
 
@@ -212,6 +280,12 @@ inline bool install(const char* version, const char* edition, void (*log)(const 
     eos.update_modification = (decltype(eos.update_modification))get("EOS_Lobby_UpdateLobbyModification");
     eos.platform_tick = (decltype(eos.platform_tick))get("EOS_Platform_Tick");
     if (!eos.copy_details || !eos.update_modification || !eos.platform_tick) return false;
+    eos.result_text = (decltype(eos.result_text))get("EOS_EResult_ToString");
+    eos.peers_of = (decltype(eos.peers_of))get("EOS_Platform_GetP2PInterface");
+    eos.on_closed = (decltype(eos.on_closed))get("EOS_P2P_AddNotifyPeerConnectionClosed");
+    eos.on_connected = (decltype(eos.on_connected))get("EOS_P2P_AddNotifyPeerConnectionEstablished");
+    eos.join_lobby = (decltype(eos.join_lobby))get("EOS_Lobby_JoinLobby");
+    if (eos.join_lobby) game::hook_import(engine, EOS_DLL, "EOS_Lobby_JoinLobby", (void*)&join_lobby_hook);
     return game::hook_import(engine, EOS_DLL, "EOS_Lobby_CopyLobbyDetailsHandle", (void*)&copy_details_hook) &&
            game::hook_import(engine, EOS_DLL, "EOS_Lobby_UpdateLobbyModification", (void*)&update_modification_hook) &&
            game::hook_import(engine, EOS_DLL, "EOS_Platform_Tick", (void*)&platform_tick_hook);

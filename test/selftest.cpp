@@ -24,6 +24,15 @@
 #include "picture.h"
 
 static int fails = 0;
+static std::vector<std::string> join_lines;
+static void keep_join_line(const char* f, ...) {
+    char b[256];
+    va_list a;
+    va_start(a, f);
+    vsnprintf(b, sizeof b, f, a);
+    va_end(a);
+    join_lines.push_back(b);
+}
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 static fake::World w;
@@ -1564,23 +1573,71 @@ int main(int argc, char** argv) {
                 static announce::AttributeData data{1, announce::KEY, {}, announce::TYPE_STRING};
                 static announce::Attribute attribute{1, &data, 0};
                 data.value.text = "FTR1|3.0 b41|Fatum";
-                return o->target == &people[2] && d == &rooms["match"] ? *out = &attribute, 0 : 1;
+                return o->target == &people[2] && (*(std::vector<int>*)d).size() == 3 ? *out = &attribute, 0 : 1;
             };
             announce::eos.attribute_release = [](announce::Attribute*) {};
             announce::eos.details_release = [](void*) {};
             announce::eos.owner = [](void*, const announce::OwnerOptions*) -> void* { return &people[1]; };
             announce::eos.user_id_text = nullptr;
+            auto& lines = join_lines;
+            auto kept_log = std::exchange(announce::log_line, keep_join_line);
+            static const void* answered;
+            announce::eos.result_text = [](int32_t) { return "EOS_NotFound"; };
+            announce::eos.join_lobby = [](void*, const void*, void* client, announce::JoinDone done) { announce::JoinResult r{13, client, "x"}; done(&r); };
+            announce::join_lobby_hook(nullptr, nullptr, &rooms, [](const announce::JoinResult* r) { answered = r->code == 13 ? r->client : nullptr; });
+            CHECK(answered == &rooms && lines.size() == 2 && lines[1].find("lobby answered EOS_NotFound (13)") != std::string::npos);
+            announce::PeerClosed gone{nullptr, nullptr, nullptr, nullptr, 3};
+            announce::PeerConnected come{nullptr, nullptr, nullptr, nullptr, 0, 2};
+            announce::peer_closed(&gone), announce::peer_connected(&come);
+            CHECK(lines[2].find("timed out (3)") != std::string::npos && lines[3].find("through a relay") != std::string::npos);
+            announce::log_line = kept_log;
             auto kept_wire = std::exchange(announce::wire_out, "FTR1|3.0 b41|Fatum");
             rooms = {{"match", {0, 1, 2}}, {"party", {0, 3}}};
             announce::remember(&rooms, "match", &people[0]), announce::remember(&rooms, "party", &people[0]), announce::remember(&rooms, "match", &people[0]), announce::remember(&rooms, "over", &people[0]);
             announce::send_and_read();
+            CHECK(told.empty() && announce::members().size() == 4);
+            announce::quiet_ms = 0, rooms["late"] = {0};
+            announce::lobbies.clear(), rooms.erase("match"), rooms.erase("party");
+            announce::remember(&rooms, "late", &people[0]), announce::send_and_read();
+            CHECK(told.size() == 1 && told.count("late"));
+            announce::lobbies.clear(), told.clear();
+            rooms = {{"game", {0, 1, 2}}, {"group", {0, 3}}};
+            announce::remember(&rooms, "game", &people[0]), announce::remember(&rooms, "group", &people[0]), announce::remember(&rooms, "over", &people[0]);
+            announce::send_and_read(), announce::quiet_ms = 15000;
             auto all = announce::members();
-            CHECK(announce::lobbies == std::vector<std::string>({"match", "party"}) && told["match"] == "FTR1|3.0 b41|Fatum" && told["party"] == told["match"] && !told.count("over"));
+            CHECK(announce::lobbies == std::vector<std::string>({"game", "group"}) && told["game"] == "FTR1|3.0 b41|Fatum" && told["group"] == told["game"] && !told.count("over"));
             CHECK(all.size() == 4 && std::count_if(all.begin(), all.end(), [](auto& m) { return m.fatrainer && m.user == &people[2]; }) == 1);
             rooms.clear();
             announce::send_and_read();
             CHECK(announce::lobbies.empty() && announce::members().empty());
             announce::eos = kept_eos, announce::wire_out = kept_wire, announce::lobby_interface = nullptr;
+        }
+        {
+            auto kept_ui = visuals::ui;
+            static float turn;
+            visuals::ui.own_size = [](uintptr_t, float* out) { return out[0] = 40, out[1] = 20, out[2] = 0, out; };
+            visuals::ui.mouse_to_local = [](uintptr_t, float x, float y, float* lx, float* ly) {
+                float dx = (x - 300) / 2, dy = (y - 200) / 2;
+                *lx = dx * cosf(turn) + dy * sinf(turn), *ly = dy * cosf(turn) - dx * sinf(turn);
+            };
+            visuals::PictureHit hit;
+            auto near_to = [](float a, float b) { return fabsf(a - b) < 0.1f; };
+            CHECK(visuals::corners_of(1, 310, 210, hit) && near_to(hit.corners[0][0], 300) && near_to(hit.corners[0][1], 200) && near_to(hit.corners[2][0], 380) && near_to(hit.corners[2][1], 240) && near_to(hit.area, 3200));
+            CHECK(!visuals::corners_of(1, 299, 210, hit) && !visuals::corners_of(1, 310, 241, hit) && visuals::corners_of(1, 379, 239, hit));
+            turn = 1.5707963f;
+            CHECK(visuals::corners_of(1, 290, 210, hit) && near_to(hit.corners[1][0], 300) && near_to(hit.corners[1][1], 280) && near_to(hit.corners[2][0], 260));
+            visuals::ui = kept_ui;
+            auto kept_texts = config::cfg.texts;
+            config::cfg.texts = {{"Melee_Khopesh_N", "%COLOR(ff0000)Fang%COLOR(reset)"}};
+            CHECK(visuals::own_item_name("Melee_Khopesh", "Khopesh") == "Fang" && visuals::own_item_name("Melee_Axe", "Axe") == "Axe");
+            config::cfg.texts = kept_texts;
+            uintptr_t hud = w.alloc(0x100), hud_vtable = game::find_vtable(game::g.base, "HUDScreenBase");
+            int hud_offset = game::base_offset(game::g.base, hud_vtable, "IUIElement");
+            w.put<uintptr_t>(hud, hud_vtable);
+            CHECK(hud_vtable && hud_offset >= 0 && visuals::element_of_screen(hud) == hud + hud_offset);
+            HMODULE engine_file = LoadLibraryExA("Z:\\data\\Gaming\\Steam\\steamapps\\common\\Dying Light\\engine_x64_rwdi.dll", nullptr, DONT_RESOLVE_DLL_REFERENCES);
+            for (const char* fn : {"?MouseToUILocalSpace@IUIElement@@QEAAXMMAEAM0@Z", "?GetUnscaledSize@IUIElement@@QEBA?AVvec3@@XZ", "?GetTextureName@IUIImage@@QEAAAEBV?$string_base@D@ttl@@XZ"})
+                CHECK(engine_file && GetProcAddress(engine_file, fn));
         }
         for (const char* n : stock::NAMES_USED) CHECK(std::isfinite(stock::value(n)) && stock::value(n) > 0);
         CHECK(std::isnan(stock::value("nope")));
