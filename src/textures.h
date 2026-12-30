@@ -269,10 +269,21 @@ inline bool forget_custom(const std::string& name) {
     return true;
 }
 
+inline const std::string SMALL_EMBLEM = "legend_emblem_small_", BIG_EMBLEM = "legend_emblem_";
+
+inline bool uses_big_emblem(const std::string& key) { return !key.compare(0, SMALL_EMBLEM.size(), SMALL_EMBLEM) && !customs.count(key); }
+
+inline Image centred_in_hexagon(const Image& from, int w, int h) {
+    const int HUD_CELL = 28, HUD_CELL_TOO_LOW = 2, SIDE = HUD_CELL - 2 * HUD_CELL_TOO_LOW;
+    Image small = scaled(from, std::max(1, w * SIDE / HUD_CELL), std::max(1, h * SIDE / HUD_CELL)), out(w, h);
+    for (int y = 0; y < small.h; y++)
+        for (int x = 0; x < small.w; x++) out.at(x + (w - small.w) / 2, y) = small.at(x, y);
+    return out;
+}
+
 inline const Custom* custom_for(const std::string& key) {
-    const std::string SMALL_EMBLEM = "legend_emblem_small_", BIG_EMBLEM = "legend_emblem_";
     auto it = customs.find(key);
-    if (it == customs.end() && !key.compare(0, SMALL_EMBLEM.size(), SMALL_EMBLEM)) it = customs.find(BIG_EMBLEM + key.substr(SMALL_EMBLEM.size()));
+    if (uses_big_emblem(key)) it = customs.find(BIG_EMBLEM + key.substr(SMALL_EMBLEM.size()));
     return it == customs.end() ? nullptr : &it->second;
 }
 
@@ -522,7 +533,7 @@ inline Image read_picture(const Found& f) {
     return img;
 }
 
-struct Patch { Place place; const Custom* custom; };
+struct Patch { Place place; const Custom* custom; bool hexagon = false; };
 struct Moving { int x, y; std::vector<Frame> frames; size_t shown; };
 struct Sheet {
     uintptr_t render = 0;
@@ -560,19 +571,19 @@ inline bool build_sheet(uintptr_t texture, const std::vector<Patch>& patches, Sh
     Com<ID3D11Texture2D> sheet;
     sheet.p = make_texture(whole ? first.w : source.w, whole ? first.h : source.h, source.mips > 1, false);
     if (!sheet.p) return false;
-    auto keep_moving = [&](const Custom& c, int x, int y, int w, int h) {
+    auto keep_moving = [&](const Custom& c, int x, int y, int w, int h, bool hexagon) {
         if (c.frames.empty()) return;
         Moving m{x, y, {}, 0};
-        for (auto& f : c.frames) m.frames.push_back({scaled(f.image, w, h), f.ms});
+        for (auto& f : c.frames) m.frames.push_back({hexagon ? centred_in_hexagon(f.image, w, h) : scaled(f.image, w, h), f.ms});
         s.moving.push_back(std::move(m));
     };
-    if (whole) upload(sheet, first, 0, 0), keep_moving(*patches[0].custom, 0, 0, first.w, first.h);
+    if (whole) upload(sheet, first, 0, 0), keep_moving(*patches[0].custom, 0, 0, first.w, first.h, false);
     else if (!draw_copy(own, sheet, 0, 0, source.w, source.h)) return false;
     for (auto& p : patches) {
         if (whole) break;
         float fx = (float)source.w / p.place.sheet_w, fy = (float)source.h / p.place.sheet_h;
         int x = (int)(p.place.x * fx), y = (int)(p.place.y * fy), w = (int)(p.place.w * fx), h = (int)(p.place.h * fy);
-        if (w > 0 && h > 0 && x + w <= source.w && y + h <= source.h) upload(sheet, scaled(p.custom->image, w, h), x, y), keep_moving(*p.custom, x, y, w, h);
+        if (w > 0 && h > 0 && x + w <= source.w && y + h <= source.h) upload(sheet, p.hexagon ? centred_in_hexagon(p.custom->image, w, h) : scaled(p.custom->image, w, h), x, y), keep_moving(*p.custom, x, y, w, h, p.hexagon);
     }
     for (int i = 0; i < 2; i++) s.views[i] = view_of(sheet, color[i]);
     s.mips = source.mips > 1;
@@ -629,7 +640,7 @@ inline void keep() {
     for (auto& f : index) {
         Place p;
         const Custom* c = custom_for(f.name);
-        if (c && place_of(f, p)) patches[p.texture].push_back({p, c});
+        if (c && place_of(f, p)) patches[p.texture].push_back({p, c, uses_big_emblem(f.name)});
     }
     for (auto it = sheets.begin(); it != sheets.end();) {
         if (patches.count(it->first)) ++it;

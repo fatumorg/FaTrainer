@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0 b39
+
+Lobby Update
+
+- Fixed: your own legend level pictures sat too low in the hexagon next to the health bar. They are centered now, and a little smaller so they still fit.
+- This is a beta build. The position was measured in a screenshot of the game and checked by the self test, not in a running game.
+
 ## 3.0 b38
 
 Lobby Update

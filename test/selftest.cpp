@@ -3159,6 +3159,13 @@ int main(int argc, char** argv) {
         customs.clear();
         load_customs();
         CHECK(customs.count("selftest_icon") && customs["selftest_icon"].image.px == half.px && customs["selftest_icon"].image.w == 2);
+        CHECK(uses_big_emblem("legend_emblem_small_99") && !uses_big_emblem("legend_emblem_99") && !uses_big_emblem("selftest_icon"));
+        for (int side : {28, 56}) {
+            Image raised = centred_in_hexagon(Image(250, 250, 0xffffffff), side, side);
+            int edge = side / 14;
+            CHECK(raised.w == side && raised.h == side && raised.at(edge, 0) >> 24 == 255 && raised.at(side - edge - 1, side - 2 * edge - 1) >> 24 == 255);
+            CHECK(!raised.at(edge - 1, 0) && !raised.at(side - edge, 0) && !raised.at(side / 2, side - 2 * edge));
+        }
         CHECK(custom_for("legend_emblem_small_99") && custom_for("legend_emblem_small_99") == custom_for("legend_emblem_99") && !custom_for("legend_emblem_small_98"));
         std::ofstream(png_path("selftest_broken")) << "not a picture";
         load_customs();
