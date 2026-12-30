@@ -221,7 +221,7 @@ inline const HudPart HUD_PARTS[] = {
     {"grenade", "Grenade warning", "AIM AND WEAPONS", {"HudGrenadeIndicator"}},
     {"reload", "Reload hint", "AIM AND WEAPONS", {"HudReloadNotify"}},
     {"selection", "Weapon wheel", "AIM AND WEAPONS", {"HudWeaponSelection", "HudEquipmentSelection", "HudArrowsSelection", "HudBoltSelection"}},
-    {"xp", "XP bars", "PROGRESS", {"HudXpBars"}},
+    {"xp", "XP bars", "PROGRESS", {"HudXpBars", "HudXPBars"}},
     {"driver_xp", "Driver XP", "PROGRESS", {"HudDriverXp"}},
     {"xp_popups", "XP popups", "PROGRESS", {"HudFloatingConsole"}},
     {"night_reward", "Night bonus", "PROGRESS", {"HudNightReward"}},
@@ -238,6 +238,7 @@ inline const HudPart HUD_PARTS[] = {
     {"enemy_hp", "Enemy health", "ENEMIES", {"HudEnemyHp"}},
     {"boss_hp", "Boss health", "ENEMIES", {"HudBossHpBar"}},
     {"aggro", "Danger and chase", "ENEMIES", {"HudAggroIndicator", "HudPursuitIndicator"}},
+    {"abilities", "Spits and abilities", "BE THE ZOMBIE", {"HudZombieAbilities"}},
     {"hunter_info", "Night Hunter info", "BE THE ZOMBIE", {"HudHunterInfo"}},
     {"players", "Player markers", "BE THE ZOMBIE", {"HudPlayersIndicator"}},
     {"nests", "Nest counter", "BE THE ZOMBIE", {"HudZombieHiveCounter"}},
@@ -276,7 +277,8 @@ inline bool own_level_pictures = false;
 inline std::mutex hud_mx;
 inline thread_local bool trainer_writing = false;
 
-inline int part_named(const std::string& name) {
+inline int part_named(std::string name) {
+    name.erase(name.find_last_not_of(' ') + 1);
     for (int p = 0; p < HUD_PART_COUNT; p++)
         for (const char* g : HUD_PARTS[p].groups)
             if (name == g) return p;

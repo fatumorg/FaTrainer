@@ -2583,6 +2583,19 @@ int main(int argc, char** argv) {
         auto saved_cfg = config::cfg;
         visuals::ui = {fake_children_count, fake_child, fake_get_color, fake_set_color, fake_get_color, fake_set_text_color, fake_name_of, fake_kind_of,
                        fake_vtable_of, fake_text_alpha, fake_get_opacity, fake_set_opacity, fake_shown, fake_shown, fake_set_visible, fake_get_place, fake_set_place};
+        {
+            FakeElement slots{FAKE_VT, "HudZombieAbilities ", visuals::UI_NONE}, slot{FAKE_VT, "G_Ability_0", visuals::UI_NONE}, spit{FAKE_VT, "I_Icon", visuals::UI_VIEW}, count{FAKE_VT, "T_AmmoCount", visuals::UI_TEXT}, hunter{FAKE_VT, "HUD_DI", visuals::UI_NONE};
+            slot.children = {&spit, &count}, slots.children = {&slot}, hunter.children = {&slots};
+            config::cfg.hud_parts.clear(), config::cfg.hud_tint.on = false;
+            config::cfg.hud_parts["abilities"] = {true, {0.0f, 1.0f, 1.0f}};
+            visuals::find_hud((uintptr_t)&hunter);
+            visuals::apply_hud();
+            CHECK(spit.color[0] == 0.0f && spit.color[2] == 1.0f && count.color[0] == 0.0f && count.color[1] == 1.0f);
+            CHECK(visuals::part_named("HudXPBars") == visuals::part_named("HudXpBars") && visuals::part_named("") == -1 && visuals::part_named("  ") == -1);
+            visuals::forget_hud();
+            CHECK(spit.color[0] == 1.0f);
+            config::cfg.hud_parts.clear();
+        }
         CHECK(!visuals::hud_found());
         visuals::find_hud((uintptr_t)&root);
         CHECK(visuals::hud_found() && visuals::hud_elements() == 7 && !visuals::game_crosshair_shown());

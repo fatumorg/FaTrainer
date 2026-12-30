@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b44
+
+Lobby Update
+
+- New: color or hide the Night Hunter's spit and ability slots with their frames, icons, locks and counters. It is "Spits and abilities" under Be the Zombie, in the HUD card on the Visuals page.
+- Fixed: the XP bars color did nothing in the Night Hunter's HUD.
+- This is a beta build. Everything was checked by the self test and against the game's files, not in a running game.
+
 ## 3.0 b43
 
 Lobby Update
