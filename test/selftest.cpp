@@ -1392,14 +1392,11 @@ int main(int argc, char** argv) {
     }
     CHECK(!memcmp((const void*)pvp::spike_start_fn, pvp::SPIKE_START_PROLOGUE, sizeof pvp::SPIKE_START_PROLOGUE));
     {
-        pvp::SpikeHit hit{};
         cheats::Vec3 at{10, 2, -3}, v{0, 5, 4};
-        { std::lock_guard<std::mutex> l(pvp::kill_mx); pvp::kill_pending[0x1234] = cheats::now_seconds() + 10; }
-        CHECK(pvp::spikes_here((uintptr_t)&hit, 0, &at, &v, -9.81f, 0x1234));
-        CHECK(hit.trap >= 0 && hit.trap <= 0x7ffff && hit.at.x == 10 && hit.at.y == 2 && hit.at.z == -3 && hit.axis.z == 1 && hit.axis.y == 0);
         CHECK(pvp::safe_spike({0x7ffffff0, at, v, 1, 1}).trap == 0 && pvp::safe_spike({-5, at, v, 1, 1}).trap == 0 && pvp::safe_spike({0x80000, at, v, 1, 1}).trap == 0);
         CHECK(pvp::safe_spike({-1, at, v, 1, 1}).trap == -1 && pvp::safe_spike({1234, at, v, 1, 1}).trap == 1234 && pvp::safe_spike({0x7ffff, at, v, 1, 1}).at.x == 10);
-        CHECK(hit.gravity < 3.0e38f && hit.time >= 0 && !pvp::kill_wanted(0x1234));
+        cheats::Vec3 away = pvp::away_from({1, 9, 1}, {4, 0, 5}), same = pvp::away_from(at, at);
+        CHECK(fabsf(away.x - 0.6f) < 1e-3f && away.y == 0 && fabsf(away.z - 0.8f) < 1e-3f && same.x == 1);
     }
     CHECK(pvp::grab_apply_fn == game::g.base + 0xd6b530 && !memcmp((const void*)pvp::grab_apply_fn, pvp::GRAB_APPLY_PROLOGUE, sizeof pvp::GRAB_APPLY_PROLOGUE));
     CHECK(pvp::knock_apply_fn == game::g.base + 0xd6d8a0 && !memcmp((const void*)pvp::knock_apply_fn, pvp::KNOCK_APPLY_PROLOGUE, sizeof pvp::KNOCK_APPLY_PROLOGUE));
@@ -1492,7 +1489,25 @@ int main(int argc, char** argv) {
         CHECK(pvp::loop_fire(instant, true, 5.0, 0.0f));
         CHECK(pvp::grab_start_fn == game::g.base + 0xd67a90);
         CHECK((uintptr_t)pvp::hit == game::g.base + 0xba9590 && (uintptr_t)pvp::no_item == game::g.base + 0x1ba818c);
-        CHECK(!pvp::refill(0) && !pvp::explode(0x1234));
+        CHECK(!pvp::refill(0) && !pvp::explode(0x1234) && !pvp::impale(0) && !pvp::impale(0x1234));
+        static const uint8_t SPIKE_POSE[] = {0x83, 0xF9, 0x42};
+        CHECK(!memcmp((const void*)(game::g.base + 0xd72a1a), SPIKE_POSE, sizeof SPIKE_POSE) && SPIKE_POSE[2] == pvp::HIT_SPIKES);
+        cheats::LevelData level = cheats::level_data_of(game::g.base + 0xba7170);
+        CHECK(level.shared == game::g.base + 0x1c122c8 && level.own == 0xe58 && level.params == 0xd0);
+        CHECK(!cheats::level_data_of(game::g.base + 0xba9590).shared && !cheats::level_data_of(0).shared);
+        static uint8_t body[0x1000], data[0x100];
+        static uintptr_t shared;
+        cheats::LevelData fake{(uintptr_t)&shared, 0xe58, 0xd0};
+        uintptr_t b = (uintptr_t)body, filled = (uintptr_t)data;
+        CHECK(!cheats::level_data_ready(b, fake));
+        *(uintptr_t*)(body + 0xe58) = filled;
+        CHECK(!cheats::level_data_ready(b, fake));
+        *(uintptr_t*)(data + 0xd0) = 0x1234;
+        CHECK(cheats::level_data_ready(b, fake) && !cheats::level_data_ready(b, {}));
+        body[0x50] = 1;
+        CHECK(!cheats::level_data_ready(b, fake));
+        shared = filled;
+        CHECK(cheats::level_data_ready(b, fake));
         CHECK(pvp::revive_body == game::g.base + 0xbad5c0);
         {
             auto* code = (uint8_t*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);

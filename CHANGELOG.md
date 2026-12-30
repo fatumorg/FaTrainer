@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b46
+
+Lobby Update
+
+- Fixed: a crash when another player joined, left or died, because their maximum health was read before the game had loaded it.
+- Changed: Auto-Kill and the Lobby's Kill no longer tackle or dropkick the target onto made-up spikes. The target dies where it stands, with the animation of being impaled on spikes.
+- This is a beta build. Everything was checked by the self test and against the game's files, not in a running game.
+
 ## 3.0 b45
 
 Lobby Update

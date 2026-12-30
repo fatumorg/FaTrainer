@@ -115,8 +115,8 @@ inline bool breaks_hooked = false;
 
 const char* const HEAL_HIT_CODE = "48 8D 05 ? ? ? ? 48 89 44 24 48 0F 28 D6 C7 44 24 40 FF FF FF FF 48 8D 05 ? ? ? ? C7 44 24 38 FF FF FF FF "
                                   "48 8B D3 48 89 44 24 30 48 89 44 24 28 48 89 7C 24 20 E8 ? ? ? ?";
-const int HEAL_HIT_CALL = 56, HIT_SOURCE = 0x28, HIT_PLAIN = -1, HIT_EXPLOSION = 3;
-const float EXPLODE_DAMAGE = 100000, EXPLODE_FORCE = 10;
+const int HEAL_HIT_CALL = 56, HIT_SOURCE = 0x28, HIT_PLAIN = -1, HIT_EXPLOSION = 3, HIT_SPIKES = 0x42, DEAD_OUTRIGHT = 0x10000;
+const float KILL_DAMAGE = 100000, EXPLODE_FORCE = 10;
 using HitFn = void(__fastcall*)(uintptr_t from, uintptr_t target, float damage, float force, uintptr_t source, const cheats::Vec3* at,
                                 const cheats::Vec3* direction, int element, int type, const uint32_t* item, float, float, float, int flags);
 inline HitFn hit = nullptr;
@@ -192,30 +192,8 @@ inline std::vector<cheats::Vec3> spike_throws(cheats::Vec3 v, float range, float
     return out;
 }
 
-const double KILL_PENDING_SECONDS = 4;
-const float KILL_FLIGHT = 0.1f;
-inline std::mutex kill_mx;
-inline std::map<uintptr_t, double> kill_pending;
-
-inline bool kill_wanted(uintptr_t p) {
-    std::lock_guard<std::mutex> l(kill_mx);
-    auto it = kill_pending.find(p);
-    return it != kill_pending.end() && cheats::now_seconds() < it->second;
-}
-
-inline bool spikes_here(uintptr_t result, uintptr_t owner, const cheats::Vec3* from, const cheats::Vec3* velocity, float gravity, uintptr_t player) {
-    cheats::Vec3 axis{1, 0, 0};
-    if (float h = velocity ? std::sqrt(velocity->x * velocity->x + velocity->z * velocity->z) : 0; h > 0.01f) axis = {velocity->x / h, 0, velocity->z / h};
-    *(SpikeHit*)result = {STAND_IN_TRAP, *from, axis, gravity, KILL_FLIGHT};
-    cheats::logf_hook("pvp: auto-kill puts spikes under a player");
-    std::lock_guard<std::mutex> l(kill_mx);
-    kill_pending.erase(owner), kill_pending.erase(player);
-    return true;
-}
-
 inline bool __fastcall spike_search_hook(uintptr_t result, uintptr_t owner, const cheats::Vec3* from, const cheats::Vec3* velocity, float time,
                                          float gravity, uintptr_t player) {
-    if (from && (kill_wanted(owner) || kill_wanted(player))) return spikes_here(result, owner, from, velocity, gravity, player);
     float range = cheats::tweak_strength("spike_range"), turn = cheats::tweak_strength("spike_angle");
     std::vector<cheats::Vec3> throws = velocity ? spike_throws(*velocity, range, turn) : std::vector<cheats::Vec3>{};
     size_t caught = 0;
@@ -629,32 +607,26 @@ inline std::vector<uintptr_t> kill_targets(int mode) {
     return out;
 }
 
-inline bool impale(uintptr_t target) {
-    uintptr_t me = cheats::local_player();
-    uintptr_t controller = me ? game::rdv<uintptr_t>(me + GRAB_CONTROLLER) : 0;
-    if (!grab_start_fn || !controller || !target || target == me || !cheats::alive(target)) return false;
-    {
-        std::lock_guard<std::mutex> l(kill_mx);
-        kill_pending[target] = cheats::now_seconds() + KILL_PENDING_SECONDS;
-    }
-    ((GrabStartFn)grab_start_fn)(controller, target, cheats::side == cheats::SIDE_HUNTER ? KIND_TACKLE : KIND_DROPKICK);
-    cheats::logf_hook("pvp: auto-kill started a %s on a player %.0f m away", cheats::side == cheats::SIDE_HUNTER ? "tackle" : "dropkick",
-                      cheats::distance(cheats::player_position(), [&] { cheats::Vec3 p{}; cheats::position_of(target + game::g.player_control, &p); return p; }()));
-    return true;
+inline cheats::Vec3 away_from(cheats::Vec3 from, cheats::Vec3 to) {
+    float x = to.x - from.x, z = to.z - from.z, length = std::sqrt(x * x + z * z);
+    return length > 0.01f ? cheats::Vec3{x / length, 0, z / length} : cheats::Vec3{1, 0, 0};
 }
 
-inline bool strike(uintptr_t target, float damage, float force, int type) {
+inline bool strike(uintptr_t target, float damage, float force, int type, int flags = 0) {
     uintptr_t me = cheats::local_player();
     if (!hit || !me || !target || target == me || !cheats::alive(target) || !std::isfinite(damage) || !(cheats::health_of(target) > 0)) return false;
-    cheats::Vec3 at{}, up{0, type == HIT_EXPLOSION ? 1.0f : 0.0f, 0};
-    if (type == HIT_EXPLOSION) cheats::position_of(target + game::g.player_control, &at);
-    hit(me, target, damage, force, me + HIT_SOURCE, &at, &up, -1, type, no_item, 0, 0, 0, 0);
-    cheats::logf_hook("lobby: hit of type %d with %.0f damage sent to another player", type, damage);
+    cheats::Vec3 at{}, direction{};
+    if (type != HIT_PLAIN) cheats::position_of(target + game::g.player_control, &at);
+    if (type == HIT_EXPLOSION) direction.y = 1;
+    if (type == HIT_SPIKES) direction = away_from(cheats::player_position(), at);
+    hit(me, target, damage, force, me + HIT_SOURCE, &at, &direction, -1, type, no_item, 0, 0, 0, flags);
+    cheats::logf_hook("pvp: hit of type %d with %.0f damage sent to another player", type, damage);
     return true;
 }
 
+inline bool impale(uintptr_t target) { return strike(target, KILL_DAMAGE, 0, HIT_SPIKES, DEAD_OUTRIGHT); }
 inline bool refill(uintptr_t target) { return strike(target, -cheats::max_health_of(target), 0, HIT_PLAIN); }
-inline bool explode(uintptr_t target) { return strike(target, EXPLODE_DAMAGE, EXPLODE_FORCE, HIT_EXPLOSION); }
+inline bool explode(uintptr_t target) { return strike(target, KILL_DAMAGE, EXPLODE_FORCE, HIT_EXPLOSION); }
 
 inline int kill_once() {
     int started = 0;
@@ -665,7 +637,7 @@ inline int kill_once() {
 inline void auto_kill() {
     using namespace cheats;
     if (side != SIDE_SURVIVOR && side != SIDE_HUNTER) return;
-    if (kill_requested.exchange(false)) logf_hook("pvp: kill once, %d grabs started", kill_once());
+    if (kill_requested.exchange(false)) logf_hook("pvp: kill once, %d players hit", kill_once());
     if (!is_on("auto_kill")) return loops.clear();
     double now = now_seconds();
     auto targets = kill_targets(side == SIDE_HUNTER ? config::cfg.pvp.kill_target : config::TARGET_NEAREST);

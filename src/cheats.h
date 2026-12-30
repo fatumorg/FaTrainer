@@ -542,10 +542,33 @@ inline void hook_health(bool god, float divisor) {
     }
 }
 
-inline float max_health() {
-    auto fn = (float(__fastcall*)(uintptr_t, int))slot(player, SLOT_MAX_HEALTH);
-    return alive(player) && in_game_module((uintptr_t)fn) ? fn(player, -1) : NAN;
+struct LevelData { uintptr_t shared = 0; int own = -1, params = -1; };
+const uint8_t LEVEL_DATA_PICK[] = {0x84, 0xC0, 0x74, 0x07, 0x48, 0x8B, 0x8F};
+const int LEVEL_DATA_CODE = 0xA0, OWN_LEVEL_DATA_ONLY = 0x50;
+
+inline LevelData level_data_of(uintptr_t fn) {
+    uint8_t b[LEVEL_DATA_CODE];
+    if (!rd(fn, b, sizeof b)) return {};
+    for (int i = 0; i + 25 <= LEVEL_DATA_CODE; i++) {
+        const uint8_t* c = b + i;
+        if (c[0] != 0x48 || c[1] != 0x8B || c[2] != 0x0D || memcmp(c + 7, LEVEL_DATA_PICK, sizeof LEVEL_DATA_PICK)) continue;
+        if (c[18] != 0x48 || c[19] != 0x8B || c[20] != 0x89) continue;
+        return {game::rip_target(fn + i, 3, 7), rdv<int32_t>(fn + i + 14, -1), rdv<int32_t>(fn + i + 21, -1)};
+    }
+    return {};
 }
+
+inline bool level_data_ready(uintptr_t p, const LevelData& d) {
+    auto filled = [&](uintptr_t at) { return rdv<uintptr_t>(rdv<uintptr_t>(at) + d.params) != 0; };
+    return d.shared && d.own > 0 && d.params > 0 && filled(p + d.own) && (!rdv<uint8_t>(p + OWN_LEVEL_DATA_ONLY) || filled(d.shared));
+}
+
+inline float max_health_of(uintptr_t p) {
+    auto fn = (float(__fastcall*)(uintptr_t, int))slot(p, SLOT_MAX_HEALTH);
+    return in_game_module((uintptr_t)fn) && level_data_ready(p, level_data_of((uintptr_t)fn)) ? fn(p, -1) : NAN;
+}
+
+inline float max_health() { return alive(player) ? max_health_of(player) : NAN; }
 
 inline void refill() {
     if (!alive(player)) return;
@@ -2488,11 +2511,6 @@ inline bool to_screen(const float m[16], Vec3 p, float width, float height, floa
 inline float health_of(uintptr_t p) {
     int off = float_getter_offset(slot(p, SLOT_HEALTH));
     return off > 0 ? rdv<float>(p + off, NAN) : NAN;
-}
-
-inline float max_health_of(uintptr_t p) {
-    auto fn = (float(__fastcall*)(uintptr_t, int))slot(p, SLOT_MAX_HEALTH);
-    return in_game_module((uintptr_t)fn) ? fn(p, -1) : NAN;
 }
 
 inline bool playing_hunter() {

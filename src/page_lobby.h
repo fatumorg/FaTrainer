@@ -68,7 +68,7 @@ inline void lobby_actions(const lobby::Row& r) {
     same_line_if_room(w, S(8));
     bool picked = pvp::picked == r.who.p;
     if (ImGui::Button(picked ? "Picked for Auto-Kill" : "Pick for Auto-Kill", {w, S(34)})) pvp::picked = picked ? 0 : r.who.p;
-    note("Kill impales the player where they stand. Unspikeable on their side stops it. Explode hits them like a grenade, with no visible blast.");
+    note("Kill makes the player die as if impaled on spikes, where they stand. Explode hits them like a grenade, with no visible blast.");
     ImGui::Unindent(S(52));
     ImGui::Dummy({0, S(4)});
 }
