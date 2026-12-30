@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0 b38
+
+Lobby Update
+
+- New: choose which HUD parts never fade out: health, stamina, weapon, throwable, radar, legend level and XP bars. If you had Always show the HUD on, all of them stay on except stamina.
+- Fixed: on Linux, OBS Spoof left old pictures of the ESP and the menu on the screen, and it updates faster now.
+- Removed: spit colors. They never changed how the spits look.
+- This is a beta build. OBS Spoof was checked in a preview window on Hyprland, the HUD choice by the self test only.
+
 ## 3.0 b37
 
 Lobby Update

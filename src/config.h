@@ -27,6 +27,9 @@ struct Esp {
     float survivor[3] = {0.30f, 0.75f, 1.00f};
 };
 
+const int FADING_PARTS = 7, FADING_STAMINA = 1;
+const unsigned ALL_FADING = (1u << FADING_PARTS) - 1;
+
 struct HudColor {
     bool on = false;
     float color[3] = {1, 1, 1};
@@ -167,7 +170,8 @@ struct Config {
     std::map<std::string, float> rainbow;
     Crosshair crosshair;
     RopeReticle rope;
-    bool health_100 = false, custom_textures = false, hud_keep = false, hide_level_number = false;
+    bool health_100 = false, custom_textures = false, hide_level_number = false;
+    unsigned hud_keep = 0;
     std::map<std::string, std::string> texts;
     std::map<std::string, std::map<std::string, float>> weapon_edits;
     std::string game_language, voice_language, subtitle_language;
@@ -433,7 +437,8 @@ inline bool read_visual_line(const std::string& k, const std::string& v) {
     }
     else if (k == "health_100") cfg.health_100 = v == "1";
     else if (k == "custom_textures") cfg.custom_textures = v == "1";
-    else if (k == "hud_keep") cfg.hud_keep = v == "1";
+    else if (k == "hud_keep") cfg.hud_keep = v == "1" ? ALL_FADING & ~(1u << FADING_STAMINA) : 0;
+    else if (k == "hud_never_fades") cfg.hud_keep = (unsigned)strtoul(v.c_str(), nullptr, 10) & ALL_FADING;
     else if (k == "hide_level_number") cfg.hide_level_number = v == "1";
     else if (k == "hud" || k == "survivor_glow" || k == "btz_color" || k == "rainbow") {
         size_t c = v.find(',');
@@ -474,7 +479,7 @@ inline std::string visual_lines() {
             x->color[1], x->color[2]);
     const auto& rope = cfg.rope;
     add("rope_reticle_states=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", rope.ready[0], rope.ready[1], rope.ready[2], rope.blocked[0], rope.blocked[1], rope.blocked[2]);
-    add("health_100=%d\ncustom_textures=%d\nhud_keep=%d\nhide_level_number=%d\n", (int)cfg.health_100, (int)cfg.custom_textures, (int)cfg.hud_keep, (int)cfg.hide_level_number);
+    add("health_100=%d\ncustom_textures=%d\nhud_never_fades=%u\nhide_level_number=%d\n", (int)cfg.health_100, (int)cfg.custom_textures, cfg.hud_keep, (int)cfg.hide_level_number);
     if (cfg.fov != 1.0f) add("fov=%.2f\n", cfg.fov);
     add("all_resolutions=%d\n", (int)cfg.all_resolutions);
     return out;

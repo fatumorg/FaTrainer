@@ -1915,7 +1915,12 @@ inline bool hud_colors_card() {
     auto& c = config::cfg;
     bool changed = false;
     begin_card("hud_colors", "HUD");
-    changed |= switch_row("Always show the HUD", "Health, stamina, weapon, throwable, radar, legend level and XP bars no longer fade out.", c.hud_keep);
+    ImGui::TextUnformatted("Never fade out");
+    for (int i = 0; i < config::FADING_PARTS; i++) {
+        if (i) same_line_if_room(ImGui::CalcTextSize(visuals::FADING[i].label).x + ImGui::GetStyle().FramePadding.x * 2, S(6));
+        if (chip((std::string(visuals::FADING[i].label) + "##keep").c_str(), c.hud_keep >> i & 1)) c.hud_keep ^= 1u << i, changed = true;
+    }
+    ImGui::Dummy({0, S(4)});
     changed |= switch_row("Tint the whole HUD", "Every bar, icon and text of the HUD takes on this color, keeping its own brightness.", c.hud_tint.on);
     ImGui::BeginDisabled(!c.hud_tint.on);
     ImGui::AlignTextToFramePadding();
@@ -1952,10 +1957,9 @@ inline bool survivor_glow_card() {
 inline bool btz_colors_card() {
     bool changed = false;
     begin_card("btz_colors", "BE THE ZOMBIE COLORS");
-    note("Colors of the Night Hunter's spits and glow, kept at the game's own brightness. Only you see them, as the hunter or as a survivor.");
+    note("Colors of the Night Hunter's veins and fill light, kept at the game's own brightness. Only you see them.");
     ImGui::Dummy({0, S(4)});
     for (auto& b : visuals::BTZ_COLORS) changed |= part_row(b.label, b.key, config::cfg.btz_colors, false);
-    note("A spit takes the color the next time it is thrown, starting a few seconds after the first spits of a match appear.");
     end_card();
     return changed;
 }

@@ -39,6 +39,8 @@ template <class T> void drop(T*& p) {
     p = nullptr;
 }
 
+inline int empty_alpha() { return game::on_wine() ? 1 : 0; }
+
 inline bool has_area(const RECT& r) { return r.right > r.left && r.bottom > r.top; }
 
 inline RECT joined(const RECT& a, const RECT& b) {
@@ -66,7 +68,7 @@ inline void window_thread() {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"layer";
     RegisterClassW(&wc);
-    HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"layer", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, wc.hInstance, nullptr);
     bool usable = w && (game::on_wine() ? !getenv("GAMESCOPE_WAYLAND_DISPLAY") : SetWindowDisplayAffinity(w, NOT_IN_RECORDINGS) != 0);
     if (!usable) {
         if (w) DestroyWindow(w);
@@ -138,6 +140,7 @@ inline bool resize(ID3D11Device* dev, SIZE to) {
     picture_dc = CreateCompatibleDC(nullptr), pixels = nullptr;
     picture = CreateDIBSection(picture_dc, &info, DIB_RGB_COLORS, (void**)&pixels, nullptr, 0);
     if (picture) SelectObject(picture_dc, picture);
+    if (pixels) std::fill_n(pixels, (size_t)to.cx * to.cy, (uint32_t)empty_alpha() << 24);
     picture_side = to, stale = {}, empty_picture = whole = true;
     if (!ok || !pixels) drop(canvas_view);
     return canvas_view;
@@ -173,7 +176,7 @@ inline void draw(ID3D11Device* dev, ID3D11DeviceContext* ctx, ImDrawData* data, 
     ID3D11RenderTargetView* before = nullptr;
     ID3D11DepthStencilView* depth = nullptr;
     ctx->OMGetRenderTargets(1, &before, &depth);
-    const float CLEAR[4] = {};
+    const float CLEAR[4] = {0, 0, 0, empty_alpha() / 255.0f};
     ctx->ClearRenderTargetView(canvas_view, CLEAR);
     RECT now{};
     if (data) {
