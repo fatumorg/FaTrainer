@@ -1953,7 +1953,7 @@ inline bool hud_colors_card() {
         if (chip((std::string(visuals::FADING[i].label) + "##keep").c_str(), c.hud_keep >> i & 1)) c.hud_keep ^= 1u << i, changed = true;
     }
     ImGui::Dummy({0, S(4)});
-    changed |= switch_row("Tint the whole HUD", "Every bar, icon and text of the HUD takes on this color, keeping its own brightness.", c.hud_tint.on);
+    changed |= switch_row("Tint the whole HUD", "Every bar, icon and text of the HUD takes on this color, keeping its own brightness. The health number keeps its own color so you can read it.", c.hud_tint.on);
     ImGui::BeginDisabled(!c.hud_tint.on);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Tint");

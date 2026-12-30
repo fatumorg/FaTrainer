@@ -269,21 +269,48 @@ inline uintptr_t tracked(uintptr_t player) {
     return lp ? lp : player;
 }
 
-inline void measure_grab(uintptr_t controller, uintptr_t message, uintptr_t me) {
-    uintptr_t owner = game::rdv<uintptr_t>(message + MSG_OWNER), target = game::rdv<uintptr_t>(message + MSG_TARGET);
+inline void measure_attack(uintptr_t owner, uintptr_t target, uintptr_t message, uintptr_t me) {
     detect::Kind k = detect_kind(grab_event(game::rdv<int>(message + MSG_KIND)));
+    int id = game::rdv<int>(message + MSG_ID, -1);
     cheats::Vec3 a, b;
-    if (k == detect::K_COUNT || !owner || !target || owner == me || game::rdv<int>(message + MSG_ID, -1) < 0 ||
-        game::rdv<int>(message + MSG_ID, -1) == game::rdv<int>(controller + GRAB_ID, -1) || game::g.player_control < 0 ||
+    if (k == detect::K_COUNT || !owner || !target || owner == me || owner == target || id < 0 || game::g.player_control < 0 ||
         !cheats::position_of(owner + game::g.player_control, &a) || !cheats::position_of(target + game::g.player_control, &b))
         return;
     float d = cheats::distance(a, b);
+    double now = cheats::now_seconds();
     std::lock_guard<std::mutex> l(detect::players_mx);
-    detect::players[tracked(owner)].sample(k, d);
+    auto& attacker = detect::players[tracked(owner)];
+    if (!attacker.grabs.add(attacker.tracker, k, target, id, now)) return;
+    attacker.tracker.sample(k, d);
+    if (target != me && (k == detect::K_POUND || k == detect::K_DFA)) detect::players[tracked(target)].watch.hurt(now);
+}
+
+inline uintptr_t owner_of_controller(uintptr_t controller, uintptr_t me) {
+    if (me && game::rdv<uintptr_t>(me + GRAB_CONTROLLER) == controller) return me;
+    std::lock_guard<std::mutex> l(cheats::esp_mx);
+    for (auto& t : cheats::seen_players)
+        if (cheats::alive(t.p) && game::rdv<uintptr_t>(t.p + GRAB_CONTROLLER) == controller) return t.p;
+    return 0;
+}
+
+inline bool everyone_moves(double now) {
+    const double SAME_TIME = 3;
+    static double moved_at = -SAME_TIME, last_at = -1;
+    static cheats::Vec3 last{};
+    cheats::Vec3 me = cheats::player_position();
+    if (last_at >= 0 && !(cheats::distance(me, last) < detect::TELEPORT_JUMP)) moved_at = now;
+    last = me, last_at = now;
+    return now - moved_at < SAME_TIME;
+}
+
+inline bool nothing_below(const cheats::EspTarget& t) {
+    const float NEAR_ENOUGH = 60, ABOVE_FEET = 0.5f, DEPTH = 15;
+    if (!cheats::raytrace || !cheats::local_player() || t.distance > NEAR_ENOUGH) return false;
+    return cheats::clear_line({t.feet.x, t.feet.y + ABOVE_FEET, t.feet.z}, {t.feet.x, t.feet.y - DEPTH, t.feet.z});
 }
 
 inline void watch_players() {
-    const DWORD EVERY_MS = 250;
+    const DWORD EVERY_MS = 100;
     static DWORD at = 0;
     if (GetTickCount() - at < EVERY_MS) return;
     at = GetTickCount();
@@ -293,13 +320,24 @@ inline void watch_players() {
         seen = cheats::seen_players;
     }
     auto here = cheats::logical_players();
+    cheats::others_here = here.size() > 1;
+    double now = cheats::now_seconds();
+    bool together = everyone_moves(now), invasion = cheats::playing_hunter();
+    for (auto& t : seen) invasion |= t.hunter;
+    std::vector<bool> high;
+    for (auto& t : seen) high.push_back(nothing_below(t));
     std::lock_guard<std::mutex> l(detect::players_mx);
-    for (auto& t : seen) {
+    for (size_t i = 0; i < seen.size(); i++) {
+        auto& t = seen[i];
+        if (now - t.seen > detect::LONGEST_GAP || !cheats::logical_player(t.p)) continue;
         uintptr_t who = tracked(t.p);
         here.push_back(who);
-        if (detect::over(detect::K_MAX_HEALTH, t.health)) detect::players[who].peak(detect::K_MAX_HEALTH, t.health);
+        auto& s = detect::players[who];
+        s.watch.see(s.tracker, {t.seen, t.feet.x, t.feet.y, t.feet.z, t.health, t.hunter, high[i]}, invasion, together);
+        s.tracker.peak(detect::K_MAX_HEALTH, t.health);
+        for (auto& f : s.tracker.news()) cheats::logf_hook("detect: a %s is probably cheating: %s", t.hunter ? "Night Hunter" : "survivor", detect::describe(f).c_str());
     }
-    detect::keep_only(here, cheats::now_seconds());
+    detect::keep_only(here, now);
 }
 
 const double DODGED_HOLD = 1.0, AGAIN_GAP = 0.6;
@@ -373,7 +411,7 @@ inline bool install_breaks() {
 inline uintptr_t __fastcall grab_apply_hook(uintptr_t controller, uintptr_t message) {
     uintptr_t me = cheats::local_object();
     bool at_me = me && game::rdv<uintptr_t>(message + MSG_TARGET) == me;
-    measure_grab(controller, message, me);
+    measure_attack(game::rdv<uintptr_t>(message + MSG_OWNER), game::rdv<uintptr_t>(message + MSG_TARGET), message, me);
     if (refuse_grab(controller, message, at_me, "grab")) return tell_dodged(me, cheats::now_seconds()), 0;
     if (at_me && grab_event(game::rdv<int>(message + MSG_KIND)) == EV_POUNCE && game::rdv<int>(message + MSG_ID, -1) != game::rdv<int>(controller + GRAB_ID, -1))
         pouncer = game::rdv<uintptr_t>(message + MSG_OWNER), pounced_at = cheats::now_seconds();
@@ -383,6 +421,7 @@ inline uintptr_t __fastcall grab_apply_hook(uintptr_t controller, uintptr_t mess
 inline uintptr_t __fastcall knock_apply_hook(uintptr_t controller, uintptr_t attacker, uintptr_t message) {
     uintptr_t me = cheats::local_object();
     bool at_me = me && attacker != me && controller == game::rdv<uintptr_t>(me + GRAB_CONTROLLER);
+    measure_attack(attacker, owner_of_controller(controller, me), message, me);
     return refuse_grab(controller, message, at_me, "knock-back") ? 0 : knock_apply_original(controller, attacker, message);
 }
 

@@ -666,11 +666,11 @@ inline bool human_targeting_set() {
     return false;
 }
 
-inline std::atomic<bool> kill_tracking{false};
+inline std::atomic<bool> kill_tracking{false}, others_here{false};
 
 inline bool players_wanted() {
     return config::cfg.esp.on || is_on("one_hit_hunter") || human_targeting_set() || is_on("evade_tackle") || is_on("evade_pounce") || is_on("evade_pound") ||
-           is_on("auto_kill") || is_on("silent_aim") || is_on("spit_aim") || is_on("throw_aim") || kill_tracking;
+           is_on("auto_kill") || is_on("silent_aim") || is_on("spit_aim") || is_on("throw_aim") || kill_tracking || others_here;
 }
 
 inline bool human_targeting_widened() { return side != SIDE_HUNTER && human_targeting_set(); }

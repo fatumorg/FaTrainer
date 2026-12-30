@@ -209,6 +209,7 @@ struct HudPart { const char* key; const char* label; const char* cluster; std::v
 
 inline const HudPart HUD_PARTS[] = {
     {"health", "Health bar", "HEALTH AND STAMINA", {"HudHealthIndicator"}},
+    {"health_number", "Health number", "HEALTH AND STAMINA", {}},
     {"level", "Legend level bar", "HEALTH AND STAMINA", {"HudLegendXp"}},
     {"boosters", "Boosters", "HEALTH AND STAMINA", {"HudBoosters"}},
     {"medkits", "Medkits", "HEALTH AND STAMINA", {"HudMedkit", "G_Medkits"}},
@@ -286,6 +287,12 @@ inline int part_named(std::string name) {
 }
 
 inline bool is_part(int part, const char* key) { return part >= 0 && part < HUD_PART_COUNT && !strcmp(HUD_PARTS[part].key, key); }
+inline int part_inside(const std::string& name, int parent) {
+    if (name == "G_Hp" && is_part(parent, "health"))
+        for (int p = 0; p < HUD_PART_COUNT; p++)
+            if (is_part(p, "health_number")) return p;
+    return part_named(name);
+}
 inline bool level_number(const std::string& name, int part) { return name == "T_LegendLevel" || name == "T_Emblem" || (name == "T_Level" && is_part(part, "level")); }
 
 inline bool node_alive(const HudNode& n) { return !n.dead && ui.vtable_of(n.element) == n.vtable && (!n.engine || rdv<uintptr_t>(n.engine) == n.engine_vtable); }
@@ -337,7 +344,7 @@ inline void walk_hud(uintptr_t element, int part, int depth) {
         uintptr_t c = ui.child(element, i);
         if (!ui_alive(c)) continue;
         std::string name = ui.name_of(c);
-        int named = part_named(name), p = named >= 0 ? named : part;
+        int named = part_inside(name, part), p = named >= 0 ? named : part;
         if (named >= 0) add_root(c, named);
         else if (level_number(name, part)) add_root(c, LEVEL_NUMBER);
         else if (name == "I_Icon" && is_part(part, "level")) level_icon = c, level_icon_vtable = ui.vtable_of(c);
@@ -522,7 +529,7 @@ inline void wanted_color(const HudNode& n, const float from[3], float out[3]) {
     memcpy(out, from, 3 * sizeof(float));
     const config::HudColor* own = part_color(n.part);
     const auto& tint = config::cfg.hud_tint;
-    if (!own && !tint.on) return;
+    if (!own && (!tint.on || is_part(n.part, "health_number"))) return;
     if (n.track) visuals::tint_track(out, own ? own->color : tint.color);
     else visuals::tint(out, own ? own->color : tint.color, 1.0f);
 }

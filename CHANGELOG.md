@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0 b45
+
+Lobby Update
+
+- Fixed: the health number was unreadable on a recolored health bar. It now stays white, and "Health number" in the HUD card gives it its own color or hides it.
+- New: more ways to spot a cheater in the Lobby: impossible speed, flying, teleporting during an invasion, hits that cost no health, health that comes back at once, the same attack with no cooldown, and grabbing several players at once.
+- Fixed: players were only checked while ESP or a similar cheat was on, and ground pounds were never measured.
+- Fixed: honest players could be called cheaters. Painkillers raise health to about 395, a fast Night Hunter pounces from farther away, and one laggy hit is no longer enough.
+- This is a beta build. Everything was checked by the self test and against the game's files, not in a running game.
+
 ## 3.0 b44
 
 Lobby Update

@@ -146,7 +146,7 @@ inline std::vector<Row> rows() {
         if (r.who.name.empty()) r.who.name = t.hunter ? "Night Hunter" : "Survivor " + std::to_string(survivors++);
         r.health = t.health, r.max_health = t.max_health, r.distance = t.distance, r.rank = t.rank;
         std::lock_guard<std::mutex> l(detect::players_mx);
-        if (auto d = detect::players.find(pvp::tracked(t.p)); d != detect::players.end()) r.findings = d->second.findings();
+        if (auto d = detect::players.find(pvp::tracked(t.p)); d != detect::players.end()) r.findings = d->second.tracker.findings();
         out.push_back(r);
     }
     return out;

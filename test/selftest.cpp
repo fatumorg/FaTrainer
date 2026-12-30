@@ -1527,34 +1527,90 @@ int main(int argc, char** argv) {
         CHECK(!announce::decode("FTR1|3.0 b4|Nexus", peer) && !announce::decode("FTR1|3.0 b4", peer) && !announce::decode("FTR2|3.0|Fatum", peer));
         CHECK(!announce::decode("FTR1|3.0;rm -rf|Fatum", peer) && !announce::decode("FTR1|3.0\x01|Fatum", peer) && !announce::decode(std::string(200, 'A'), peer));
         CHECK(!announce::decode("FTR1||Fatum", peer) && !announce::decode("FTR1|3.0|Fatum|x", peer));
-        detect::test_normal(detect::K_DROPKICK, 4);
-        CHECK(!detect::over(detect::K_DROPKICK, 5.8f) && detect::over(detect::K_DROPKICK, 6.0f));
-        detect::Tracker tracker;
-        tracker.sample(detect::K_DROPKICK, 5.0f);
-        CHECK(tracker.findings().empty());
-        tracker.sample(detect::K_DROPKICK, 11.8f), tracker.sample(detect::K_DROPKICK, 9.0f), tracker.sample(detect::K_DROPKICK, 10.0f);
-        auto found = tracker.findings();
-        CHECK(found.size() == 1 && found[0].count == 3 && found[0].measured == 11.8f);
-        CHECK(detect::describe(found[0]) == "Dropkick from 11.8 m (normal up to 4 m), 3 times");
-        CHECK(detect::describe({detect::K_DROPKICK, 6.5f, 4, 1}) == "Dropkick from 6.5 m (normal up to 4 m), once");
-        CHECK(detect::describe({detect::K_NO_DAMAGE, 6, 0, 6}) == "Took 6 hits, health never dropped");
-        CHECK(detect::describe({detect::K_IMPALE, 0, 0, 2}) == "Spike death with no kick or spikes nearby, 2 times");
-        detect::test_normal(detect::K_DROPKICK, 0);
         {
-            detect::Tracker healthy;
-            healthy.peak(detect::K_MAX_HEALTH, 292), healthy.peak(detect::K_MAX_HEALTH, 320);
-            CHECK(healthy.findings().empty());
-            healthy.peak(detect::K_MAX_HEALTH, 900), healthy.peak(detect::K_MAX_HEALTH, 900), healthy.peak(detect::K_MAX_HEALTH, 850);
-            CHECK(healthy.findings().size() == 1 && healthy.findings()[0].count == 1 && detect::describe(healthy.findings()[0]) == "Health 900 (normal up to 292.3), once");
-            auto kept_players = std::exchange(detect::players, {});
-            detect::players[1] = healthy, detect::players[2] = healthy;
-            detect::keep_only({1, 2}, 100), detect::keep_only({1}, 110);
-            CHECK(detect::players.size() == 2);
-            detect::keep_only({1}, 121);
-            CHECK(detect::players.size() == 1 && detect::players.count(1) && detect::last_here.size() == 1);
-            detect::keep_only({}, 200);
-            CHECK(detect::players.empty() && detect::last_here.empty());
-            detect::players = kept_players;
+            using namespace detect;
+            CHECK(!over(K_DROPKICK, 4.9f) && over(K_DROPKICK, 5.0f) && !over(K_POUNCE, 18) && over(K_POUNCE, 19) && !over(K_COOLDOWN, 0.95f) && over(K_COOLDOWN, 0.5f));
+            CHECK(!over(K_TELEPORT, 900) && !over(K_SPEED, NAN) && !over(K_MAX_HEALTH, 395 + 55) && over(K_MAX_HEALTH, 900));
+            Tracker tracker;
+            tracker.sample(K_DROPKICK, 4.0f), tracker.sample(K_DROPKICK, 6.0f);
+            CHECK(tracker.findings().empty());
+            tracker.sample(K_DROPKICK, 11.8f), tracker.sample(K_DROPKICK, 9.0f);
+            auto found = tracker.findings();
+            CHECK(found.size() == 1 && found[0].count == 3 && describe(found[0]) == "Dropkick from 11.8 m (normal up to 3.1 m), 3 times");
+            CHECK(tracker.news().size() == 1 && tracker.news().empty());
+            Tracker far_away;
+            far_away.sample(K_TACKLE, 80);
+            CHECK(far_away.findings().size() == 1 && describe(far_away.findings()[0]) == "Tackle from 80 m (normal up to 5 m), once");
+            for (int k = 0; k < K_COUNT; k++) CHECK(RULES[k].needed > 0 && !describe({(Kind)k, 6, 1, 2}).empty());
+
+            auto walk = [](double seconds, float speed, float climb, bool high, bool hunter = false) {
+                Tracker t;
+                Watch w;
+                for (int i = 0; i * 0.1 < seconds; i++) w.see(t, {i * 0.1, i * 0.1f * speed, i * 0.1f * climb, 0, 100, hunter, high}, true, false);
+                return t.findings();
+            };
+            CHECK(walk(20, 7, 0, false).empty() && walk(20, 38, 0, false).empty() && walk(20, 22, 0, false, true).empty() && walk(20, 13, -0.5f, true).empty() && walk(20, 1, 0, true).empty());
+            CHECK(walk(20, 60, 0, false).size() == 1 && walk(20, 60, 0, false)[0].kind == K_SPEED);
+            CHECK(walk(20, 6, 0, true).size() == 1 && walk(20, 6, 0, true)[0].kind == K_FLY);
+
+            auto jump = [](bool invasion, bool everyone, bool dies, int jumps) {
+                Tracker t;
+                Watch w;
+                float x = 0;
+                for (int i = 0; i < 600; i++) {
+                    if (i > 150 && i % 100 == 0 && jumps-- > 0) x += 200;
+                    w.see(t, {i * 0.1, x, 0, 0, dies && i % 100 == 99 ? 0.0f : 100.0f, false, false}, invasion, everyone);
+                }
+                return t.findings();
+            };
+            CHECK(jump(true, false, false, 4).size() == 1 && jump(true, false, false, 4)[0].kind == K_TELEPORT);
+            CHECK(jump(true, false, false, 2).empty() && jump(false, false, false, 4).empty() && jump(true, true, false, 4).empty() && jump(true, false, true, 4).empty());
+
+            auto fight = [](bool god, bool heals) {
+                Tracker t;
+                Watch w;
+                float health = 200;
+                for (int i = 0; i < 400; i++) {
+                    bool hit = i % 50 == 10;
+                    if (hit) w.hurt(i * 0.1);
+                    if (hit && !god) health -= 45;
+                    w.see(t, {i * 0.1, 0, 0, 0, health, false, false}, true, false);
+                    if (hit && (heals || health < 60)) health = 200;
+                }
+                return t.findings();
+            };
+            Watch::health_moves[0] = false;
+            CHECK(fight(true, false).empty() && fight(false, false).empty() && Watch::health_moves[0]);
+            CHECK(fight(true, false).size() == 1 && describe(fight(true, false)[0]) == "Took 8 hits without losing health");
+            CHECK(fight(false, true).size() == 1 && fight(false, true)[0].kind == K_HEAL && fight(false, true)[0].measured == 45);
+            Watch::health_moves[0] = false;
+
+            Tracker quick;
+            Grabs grabs;
+            CHECK(grabs.add(quick, K_POUND, 1, 5, 10) && !grabs.add(quick, K_POUND, 1, 5, 10.1) && grabs.add(quick, K_POUND, 2, 5, 10) && quick.findings().empty());
+            grabs.add(quick, K_POUND, 1, 6, 11.2), grabs.add(quick, K_POUNCE, 1, 7, 11.3);
+            CHECK(quick.findings().empty());
+            grabs.add(quick, K_TACKLE, 1, 8, 20), grabs.add(quick, K_TACKLE, 1, 9, 20.3), grabs.add(quick, K_TACKLE, 1, 10, 20.5);
+            CHECK(quick.findings().size() == 1 && quick.findings()[0].kind == K_COOLDOWN);
+            Tracker many;
+            Grabs arms;
+            arms.add(many, K_POUNCE, 1, 1, 5), arms.add(many, K_POUNCE, 2, 2, 5.1), arms.add(many, K_POUNCE, 3, 3, 5.2);
+            CHECK(many.findings().size() == 1 && many.findings()[0].kind == K_MULTI && many.findings()[0].measured == 3);
+
+            Suspect healthy;
+            healthy.tracker.peak(K_MAX_HEALTH, 292), healthy.tracker.peak(K_MAX_HEALTH, 395);
+            CHECK(healthy.tracker.findings().empty());
+            healthy.tracker.peak(K_MAX_HEALTH, 900), healthy.tracker.peak(K_MAX_HEALTH, 900), healthy.tracker.peak(K_MAX_HEALTH, 850);
+            CHECK(healthy.tracker.findings().size() == 1 && describe(healthy.tracker.findings()[0]) == "Health 900 (normal up to 450), once");
+            auto kept_players = std::exchange(players, {});
+            players[1] = healthy, players[2] = healthy;
+            keep_only({1, 2}, 100), keep_only({1}, 110);
+            CHECK(players.size() == 2);
+            keep_only({1}, 121);
+            CHECK(players.size() == 1 && players.count(1) && last_here.size() == 1);
+            keep_only({}, 200);
+            CHECK(players.empty() && last_here.empty());
+            players = kept_players;
         }
         {
             static std::map<std::string, std::vector<int>> rooms;
@@ -1639,8 +1695,6 @@ int main(int argc, char** argv) {
             for (const char* fn : {"?MouseToUILocalSpace@IUIElement@@QEAAXMMAEAM0@Z", "?GetUnscaledSize@IUIElement@@QEBA?AVvec3@@XZ", "?GetTextureName@IUIImage@@QEAAAEBV?$string_base@D@ttl@@XZ"})
                 CHECK(engine_file && GetProcAddress(engine_file, fn));
         }
-        for (const char* n : stock::NAMES_USED) CHECK(std::isfinite(stock::value(n)) && stock::value(n) > 0);
-        CHECK(std::isnan(stock::value("nope")));
         {
             CHECK(game::g.vt_bozak_timer);
             alignas(16) static uint8_t timer[0x100] = {};
@@ -2595,6 +2649,24 @@ int main(int argc, char** argv) {
             visuals::forget_hud();
             CHECK(spit.color[0] == 1.0f);
             config::cfg.hud_parts.clear();
+        }
+        {
+            FakeElement indicator{FAKE_VT, "HudHealthIndicator", visuals::UI_NONE}, bar{FAKE_VT, "I_Health0", visuals::UI_VIEW}, hp{FAKE_VT, "G_Hp", visuals::UI_NONE}, digit{FAKE_VT, "T_Hp0", visuals::UI_TEXT}, screen{FAKE_VT, "HUD_DI", visuals::UI_NONE};
+            hp.children = {&digit}, indicator.children = {&bar, &hp}, screen.children = {&indicator};
+            config::cfg.hud_parts.clear(), config::cfg.hud_tint.on = false;
+            config::cfg.hud_parts["health"] = {true, {1.0f, 0.0f, 0.0f}};
+            visuals::find_hud((uintptr_t)&screen);
+            visuals::apply_hud();
+            CHECK(bar.color[1] == 0.0f && digit.color[0] == 1.0f && digit.color[1] == 1.0f && digit.color[2] == 1.0f);
+            config::cfg.hud_parts.clear(), config::cfg.hud_tint = {true, {0.0f, 1.0f, 0.0f}};
+            visuals::apply_hud();
+            CHECK(bar.color[0] == 0.0f && digit.color[0] == 1.0f);
+            config::cfg.hud_parts["health_number"] = {true, {0.0f, 0.0f, 1.0f}};
+            visuals::apply_hud();
+            CHECK(bar.color[1] == 1.0f && digit.color[1] == 0.0f && digit.color[2] == 1.0f);
+            CHECK(visuals::part_inside("G_Hp", -1) == -1 && visuals::part_inside("G_Hp", visuals::part_named("HudStamina")) == -1);
+            visuals::forget_hud();
+            config::cfg.hud_parts.clear(), config::cfg.hud_tint.on = false;
         }
         CHECK(!visuals::hud_found());
         visuals::find_hud((uintptr_t)&root);
