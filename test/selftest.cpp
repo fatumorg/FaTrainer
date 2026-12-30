@@ -3437,6 +3437,41 @@ int main(int argc, char** argv) {
                 picture::forget();
                 back_as->Release();
             }
+            {
+                auto packed = [](std::initializer_list<int> pixels) {
+                    std::string out;
+                    uint32_t pool = 0;
+                    int held = 0, n = 0;
+                    auto put = [&](int code) {
+                        pool |= (uint32_t)code << held, held += 3;
+                        while (held >= 8) out += (char)pool, pool >>= 8, held -= 8;
+                    };
+                    for (int p : pixels) {
+                        if (n++ % 2 == 0) put(4);
+                        put(p);
+                    }
+                    put(5), out += (char)pool;
+                    return std::string(1, 2) + (char)out.size() + out + '\0';
+                };
+                auto text = [](std::initializer_list<int> bytes) { return std::string(bytes.begin(), bytes.end()); };
+                std::string gif = "GIF89a" + text({2, 0, 2, 0, 0x81, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255}) + text({0x21, 0xff, 3, 'a', 'b', 'c', 0});
+                gif += text({0x21, 0xf9, 4, 0x05, 7, 0, 0, 0}) + text({0x2c, 0, 0, 0, 0, 2, 0, 2, 0, 0}) + packed({1, 2, 0, 3});
+                gif += text({0x21, 0xf9, 4, 0x04, 0, 0, 0, 0}) + text({0x2c, 1, 0, 0, 0, 1, 0, 1, 0, 0}) + packed({3});
+                char folder[MAX_PATH];
+                GetTempPathA(MAX_PATH, folder);
+                std::string path = std::string(folder) + "fatrainer_test.gif";
+                auto keep = [&](const std::string& bytes) {
+                    FILE* f = fopen(path.c_str(), "wb");
+                    fwrite(bytes.data(), 1, bytes.size(), f), fclose(f);
+                    return textures::load_gif(path);
+                };
+                auto frames = keep(gif + ";");
+                CHECK(frames.size() == 2 && frames[0].ms == 70 && frames[1].ms == 100);
+                CHECK(frames.size() == 2 && frames[0].image.px == std::vector<uint32_t>({0xff0000ff, 0xff00ff00, 0, 0xffff0000}) && frames[1].image.at(1, 0) == 0xffff0000 && frames[1].image.at(0, 0) == 0xff0000ff);
+                for (size_t cut = 0; cut < gif.size(); cut++) CHECK(keep(gif.substr(0, cut)).size() <= 2);
+                CHECK(keep("PNG").empty());
+                DeleteFileA(path.c_str());
+            }
             const uint32_t BLUE = 0xffff0000, GREEN = 0xff00ff00, HALF = 0x80402010;
             Image game(2048, 2048, HALF);
             stroke(game, 779, 1634, 779, 1634, 1, BLUE);

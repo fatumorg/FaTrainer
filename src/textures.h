@@ -132,50 +132,113 @@ inline Image load_png(const std::string& path) {
 }
 
 struct Frame { Image image; DWORD ms; };
-const int MOST_FRAMES = 200, GIF_SIDE = 256;
+const int MOST_FRAMES = 400, GIF_SIDE = 256;
 
-inline int gif_number(IWICMetadataQueryReader* from, const wchar_t* name, int otherwise = 0) {
-    PROPVARIANT v{};
-    if (!from || FAILED(from->GetMetadataByName(name, &v))) return otherwise;
-    return v.vt == VT_UI1 ? v.bVal : v.vt == VT_UI2 ? v.uiVal : v.vt == VT_BOOL ? v.boolVal != 0 : otherwise;
+struct GifReader {
+    const std::string& bytes;
+    size_t at = 0;
+    bool ended() const { return at >= bytes.size(); }
+    int byte() { return ended() ? 0 : (uint8_t)bytes[at++]; }
+    int word() { int low = byte(); return low | byte() << 8; }
+    std::string blocks() {
+        std::string out;
+        while (int n = byte()) out += bytes.substr(std::min(at, bytes.size()), n), at += n;
+        return out;
+    }
+    std::vector<uint32_t> colors(int flags) {
+        std::vector<uint32_t> out(flags & 0x80 ? 2 << (flags & 7) : 0);
+        for (auto& c : out) {
+            int r = byte(), g = byte(), b = byte();
+            c = 0xff000000u | (uint32_t)b << 16 | (uint32_t)g << 8 | (uint32_t)r;
+        }
+        return out;
+    }
+};
+
+inline std::vector<uint8_t> unpack_gif(const std::string& data, int least, size_t pixels) {
+    const int CODES = 4096, NONE = -1;
+    std::vector<uint8_t> out;
+    if (least < 1 || least > 11) return out;
+    std::vector<std::pair<int, uint8_t>> table(CODES, {NONE, 0});
+    const int clear = 1 << least, end = clear + 1;
+    for (int i = 0; i < clear; i++) table[i].second = (uint8_t)i;
+    int bits = least + 1, next = end + 1, last = NONE, held = 0;
+    uint32_t pool = 0;
+    std::vector<uint8_t> run;
+    for (size_t at = 0; out.size() < pixels;) {
+        while (held < bits && at < data.size()) pool |= (uint32_t)(uint8_t)data[at++] << held, held += 8;
+        if (held < bits) break;
+        int code = pool & ((1 << bits) - 1);
+        pool >>= bits, held -= bits;
+        if (code == end) break;
+        if (code == clear) {
+            bits = least + 1, next = end + 1, last = NONE;
+            continue;
+        }
+        if (code > next || (code == next && last == NONE)) break;
+        run.clear();
+        for (int c = code == next ? last : code; c != NONE; c = table[c].first) run.push_back(table[c].second);
+        uint8_t first = run.back();
+        out.insert(out.end(), run.rbegin(), run.rend());
+        if (code == next) out.push_back(first);
+        if (last != NONE && next < CODES) {
+            table[next++] = {last, first};
+            if (next == 1 << bits && bits < 12) bits++;
+        }
+        last = code;
+    }
+    out.resize(std::min(out.size(), pixels));
+    return out;
 }
 
 inline std::vector<Frame> load_gif(const std::string& path) {
-    const int CLEAR_AFTER = 2, RESTORE_AFTER = 3, SHORTEST_DELAY = 2, USUAL_DELAY = 10;
-    Com<IWICBitmapDecoder> decoder;
-    Com<IWICMetadataQueryReader> about;
-    UINT count = 0;
-    auto* f = png_factory();
-    if (!f || FAILED(f->CreateDecoderFromFilename(wide_path(path).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.out())) || FAILED(decoder->GetFrameCount(&count))) return {};
-    decoder->GetMetadataQueryReader(about.out());
-    int w = gif_number(about, L"/logscrdesc/Width"), h = gif_number(about, L"/logscrdesc/Height");
+    const int CLEAR_AFTER = 2, RESTORE_AFTER = 3, SHORTEST_DELAY = 2, USUAL_DELAY = 10, PICTURE = 0x2c, EXTENSION = 0x21, TIMING = 0xf9;
+    std::string bytes;
+    if (!pak::read_file(path, bytes) || bytes.compare(0, 4, "GIF8")) return {};
+    GifReader in{bytes, 6};
+    int w = in.word(), h = in.word(), flags = in.byte();
+    in.at += 2;
     if (w <= 0 || h <= 0 || w > MAX_SIDE || h > MAX_SIDE) return {};
+    const auto shared = in.colors(flags);
     float fit = std::min(1.0f, (float)GIF_SIDE / std::max(w, h));
     int out_w = std::max(1, (int)(w * fit)), out_h = std::max(1, (int)(h * fit));
     Image canvas(w, h);
     std::vector<Frame> out;
-    for (UINT i = 0; i < count && i < (UINT)MOST_FRAMES; i++) {
-        Com<IWICBitmapFrameDecode> frame;
-        Com<IWICMetadataQueryReader> info;
-        Com<IWICFormatConverter> pixels;
-        UINT fw = 0, fh = 0;
-        if (FAILED(decoder->GetFrame(i, frame.out())) || FAILED(frame->GetSize(&fw, &fh)) || !fw || !fh || fw > (UINT)MAX_SIDE || fh > (UINT)MAX_SIDE ||
-            FAILED(f->CreateFormatConverter(pixels.out())) || FAILED(pixels->Initialize(frame, PIXELS_BGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
-            break;
-        Image part((int)fw, (int)fh);
-        if (FAILED(pixels->CopyPixels(nullptr, fw * 4, fw * fh * 4, (BYTE*)part.px.data()))) break;
-        frame->GetMetadataQueryReader(info.out());
-        int left = gif_number(info, L"/imgdesc/Left"), top = gif_number(info, L"/imgdesc/Top"), after = gif_number(info, L"/grctlext/Disposal"), delay = gif_number(info, L"/grctlext/Delay", USUAL_DELAY);
+    int after = 0, delay = USUAL_DELAY, clear_color = -1;
+    while (!in.ended() && out.size() < (size_t)MOST_FRAMES) {
+        int kind = in.byte();
+        if (kind == EXTENSION) {
+            bool timing = in.byte() == TIMING;
+            std::string about = in.blocks();
+            if (!timing || about.size() < 4) continue;
+            after = about[0] >> 2 & 7, delay = (uint8_t)about[1] | (uint8_t)about[2] << 8, clear_color = about[0] & 1 ? (uint8_t)about[3] : -1;
+            continue;
+        }
+        if (kind != PICTURE) break;
+        int left = in.word(), top = in.word(), fw = in.word(), fh = in.word(), look = in.byte();
+        auto own = in.colors(look);
+        const auto& colors = own.empty() ? shared : own;
+        int least = in.byte();
+        std::string data = in.blocks();
+        if (!fw || !fh || fw > MAX_SIDE || fh > MAX_SIDE) break;
+        auto pixels = unpack_gif(data, least, (size_t)fw * fh);
+        if (pixels.empty()) break;
+        std::vector<int> rows;
+        if (look & 0x40)
+            for (auto [start, step] : {std::pair{0, 8}, {4, 8}, {2, 4}, {1, 2}})
+                for (int y = start; y < fh; y += step) rows.push_back(y);
         Image before = after == RESTORE_AFTER ? canvas : Image();
-        for (int y = 0; y < part.h; y++)
-            for (int x = 0; x < part.w; x++)
-                if (part.at(x, y) >> 24 && canvas.holds(left + x, top + y)) canvas.at(left + x, top + y) = swap_red_blue(part.at(x, y));
+        for (size_t i = 0; i < pixels.size(); i++) {
+            int x = left + (int)(i % fw), row = (int)(i / fw), y = top + (rows.empty() ? row : rows[row]);
+            if (pixels[i] != clear_color && pixels[i] < colors.size() && canvas.holds(x, y)) canvas.at(x, y) = colors[pixels[i]];
+        }
         out.push_back({scaled(canvas, out_w, out_h), (DWORD)(delay < SHORTEST_DELAY ? USUAL_DELAY : delay) * 10});
         if (after == RESTORE_AFTER) canvas = std::move(before);
-        if (after != CLEAR_AFTER) continue;
-        for (int y = 0; y < part.h; y++)
-            for (int x = 0; x < part.w; x++)
-                if (canvas.holds(left + x, top + y)) canvas.at(left + x, top + y) = 0;
+        if (after == CLEAR_AFTER)
+            for (int y = 0; y < fh; y++)
+                for (int x = 0; x < fw; x++)
+                    if (canvas.holds(left + x, top + y)) canvas.at(left + x, top + y) = 0;
+        after = 0, delay = USUAL_DELAY, clear_color = -1;
     }
     return out;
 }
@@ -232,9 +295,10 @@ struct Custom { Image image; int version; std::vector<Frame> frames; };
 inline std::map<std::string, Custom> customs;
 inline int last_version = 0;
 inline bool customs_loaded = false;
+inline std::vector<std::string> unreadable;
 
 inline void load_customs() {
-    customs.clear();
+    customs.clear(), unreadable.clear();
     customs_loaded = true;
     for (bool moving : {false, true}) {
         WIN32_FIND_DATAA found;
@@ -246,7 +310,8 @@ inline void load_customs() {
             if (moving) frames = load_gif(path);
             Image img = !moving ? load_png(path) : frames.empty() ? Image() : frames[0].image;
             if (frames.size() < 2) frames.clear();
-            if (!img.empty()) customs[file_key(found.cFileName)] = {std::move(img), ++last_version, std::move(frames)};
+            if (img.empty()) unreadable.push_back(found.cFileName);
+            else customs[file_key(found.cFileName)] = {std::move(img), ++last_version, std::move(frames)};
         } while (FindNextFileA(list, &found));
         FindClose(list);
     }

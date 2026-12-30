@@ -213,7 +213,7 @@ inline bool textures_card() {
     ImGui::SameLine(0, S(8));
     if (ImGui::Button("Reload my files")) {
         textures::load_customs(), listed = -1;
-        toast(std::to_string(textures::customs.size()) + (textures::customs.size() == 1 ? " picture" : " pictures") + " loaded");
+        toast(std::to_string(textures::customs.size()) + (textures::customs.size() == 1 ? " picture" : " pictures") + " loaded" + (textures::unreadable.empty() ? "" : ". Could not read " + textures::unreadable[0]));
     }
     static bool sample = getenv("DLT_TEXTURE") != nullptr;
     if (sample) {

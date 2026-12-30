@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0 b43
+
+Lobby Update
+
+- Fixed: some GIF files were ignored as custom textures on Linux. FaTrainer now reads GIFs itself.
+- New: Reload my files says which picture could not be read.
+- Changed: a GIF can have up to 400 pictures instead of 200.
+- This is a beta build. Everything was checked by the self test and against the game's files, not in a running game.
+
 ## 3.0 b42
 
 Lobby Update
