@@ -489,6 +489,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     }
     if (g_ready) visuals::spin_rainbows(GetTickCount64() / 1000.0);
     if (g_ready) visuals::find_uv_again(logf);
+    if (int n = game::item_types_kept.exchange(0)) logf("items: the game lost the type of %d items while loading, kept", n);
     if (g_ready) visuals::keep_hud(logf);
     if (g_ready) textures::keep();
     bool previewing = g_ready && menu::previewing();
@@ -790,6 +791,7 @@ static void main_thread() {
     logf("custom textures: %s", textures::locate((uintptr_t)engine) ? "ready" : "not found");
     logf("health display: %s", visuals::install_health_hook((uintptr_t)gamedll) ? "ok" : "not found");
     logf("hud keeper: %s", visuals::install_keep_hook((uintptr_t)gamedll) ? "ok" : "not found");
+    logf("item types: %s", game::guard_item_types((uintptr_t)gamedll) ? "guarded" : "not found");
 #if FATRAINER_DEV
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif
@@ -874,6 +876,7 @@ static void main_thread() {
     logf("custom textures: %s", textures::locate((uintptr_t)engine) ? "ready" : "not found");
     logf("health display: %s", visuals::install_health_hook((uintptr_t)gamedll) ? "ok" : "not found");
     logf("hud keeper: %s", visuals::install_keep_hook((uintptr_t)gamedll) ? "ok" : "not found");
+    logf("item types: %s", game::guard_item_types((uintptr_t)gamedll) ? "guarded" : "not found");
 #if FATRAINER_DEV
     logf("light logger: %s", visuals::install_light_logger(gamedll) ? "ok" : "not found");
 #endif

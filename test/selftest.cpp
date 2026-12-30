@@ -1653,6 +1653,27 @@ int main(int argc, char** argv) {
         CHECK(game::upgrade_desc(king) && game::upgrade_desc(dam) && !game::upgrade_desc(gauze) && game::weapon_blueprint(mod) && !game::weapon_blueprint(king));
         CHECK(!game::weapon_blueprint(w.desc["Craftplan_Molotov"]) && game::upgrade_slots(w.desc["Melee_MacheteAGen"]) == 1);
 
+        CHECK(game::find_code(game::g.base, game::BUILD_ITEM_CODE, 2) == std::vector<uintptr_t>{game::g.base + 0x6f3350});
+        CHECK(!memcmp((const void*)(game::g.base + 0x6f3350), game::BUILD_ITEM_PROLOGUE, sizeof game::BUILD_ITEM_PROLOGUE));
+        {
+            static int built_type;
+            static uintptr_t built_mod;
+            auto kept = std::exchange(game::build_item_original, [](uintptr_t, const int* type, uint32_t, uintptr_t mod, uintptr_t, const game::TtlVector*, int, int) { built_type = *type, built_mod = mod; });
+            uintptr_t axe = w.alloc(0x100), axe_desc = w.alloc(0x100);
+            auto build = [&](int type, uintptr_t mod) { game::build_item_hook(axe, &type, 1, mod, 0, nullptr, 0, 0); };
+            w.put<int>(axe_desc + game::ITEM_TYPE_ID, 0x2048a);
+            w.put<uintptr_t>(axe + game::BUILT_CONTEXT + game::CONTEXT_DESC, axe_desc);
+            build(-1, 0x1234);
+            CHECK(built_type == 0x2048a && built_mod == 0x1234);
+            build(-1, 0);
+            CHECK(built_type == -1 && built_mod == 0);
+            build(0x30001, 0x1234);
+            CHECK(built_type == 0x30001 && built_mod == 0x1234);
+            w.put<uintptr_t>(axe + game::BUILT_CONTEXT + game::CONTEXT_DESC, 0);
+            build(-1, 0x1234);
+            CHECK(built_type == -1 && built_mod == 0);
+            game::build_item_original = kept, game::item_types_kept = 0;
+        }
         uintptr_t saved_ctor = game::g.context_ctor;
         game::g.context_ctor = (uintptr_t)&fake_context_ctor;
         uintptr_t item = w.item("Melee_MacheteAGen", 1), ctx = item + game::ITEM_CONTEXT_OBJECT, recipe = 0x1234;
@@ -2075,6 +2096,19 @@ int main(int argc, char** argv) {
         visuals::apply_spit_colors(quiet);
         CHECK(key(spit_keys, 0, visuals::FX_KEY_MIN) == (std::vector<float>{0.5f, 1, 0.5f, 1}) && key(spit_keys, 1, visuals::FX_KEY_MAX) == (std::vector<float>{0, 1, 0, 1}));
         config::cfg.btz_colors["toxic"].on = true;
+        visuals::apply_spit_colors(quiet);
+        std::vector<float> reused(16, 0.75f);
+        memcpy((void*)(spit_keys + visuals::FX_KEY_MIN), reused.data(), 16);
+        in_map(0x48, {other});
+        fx.built_at = GetTickCount();
+        visuals::apply_spit_colors(quiet);
+        CHECK(key(spit_keys, 0, visuals::FX_KEY_MIN) == std::vector<float>(4, 0.75f) && fx.tracks.empty());
+        in_map(0x48, {spit_particle, other});
+        fx.built_at = GetTickCount() - visuals::FX_REBUILD_MS;
+        visuals::apply_spit_colors(quiet);
+        CHECK(fx.tracks.size() == 1);
+        float white[4] = {0.5f, 1, 0.5f, 1};
+        memcpy((void*)(spit_keys + visuals::FX_KEY_MIN), white, sizeof white);
         w.put<uintptr_t>(spit_particle, vt_sequence);
         visuals::apply_spit_colors(quiet);
         CHECK(key(spit_keys, 0, visuals::FX_KEY_MIN) == (std::vector<float>{0.5f, 1, 0.5f, 1}));

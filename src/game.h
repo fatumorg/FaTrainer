@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -474,6 +475,31 @@ inline bool rebuild_item(uintptr_t item, uintptr_t mod, std::vector<uintptr_t> p
     memcpy(&got, fresh + CONTEXT_MOD, sizeof got);
     if (got != mod || !rd(ctx + CONTEXT_BASE, fresh + CONTEXT_BASE, sizeof(uintptr_t))) return false;
     return wr_bytes(ctx + CONTEXT_REBUILT_FROM, fresh + CONTEXT_REBUILT_FROM, CONTEXT_SIZE - CONTEXT_REBUILT_FROM);
+}
+
+const char BUILD_ITEM_CODE[] = "48 8B C4 55 48 81 EC B0 00 00 00 48 89 58 08 48 8B E9 48 89 70 10 48 8B CA 4C 89 70 20 41 8B F0";
+inline const uint8_t BUILD_ITEM_PROLOGUE[] = {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00, 0x48, 0x89, 0x58, 0x08};
+const int BUILT_CONTEXT = 0x18, ITEM_TYPE_ID = 0x58, NO_ITEM_TYPE = -1;
+using BuildItemFn = void(__fastcall*)(uintptr_t item, const int* type, uint32_t seed, uintptr_t mod, uintptr_t blueprint, const TtlVector* parts, int slots, int level);
+inline BuildItemFn build_item_original = nullptr;
+inline std::atomic<int> item_types_kept{0};
+
+inline void __fastcall build_item_hook(uintptr_t item, const int* type, uint32_t seed, uintptr_t mod, uintptr_t blueprint, const TtlVector* parts, int slots, int level) {
+    int kept = NO_ITEM_TYPE;
+    if (*type == NO_ITEM_TYPE && mod) {
+        uintptr_t desc = rdv<uintptr_t>(item + BUILT_CONTEXT + CONTEXT_DESC);
+        kept = desc ? rdv<int>(desc + ITEM_TYPE_ID, NO_ITEM_TYPE) : NO_ITEM_TYPE;
+        if (kept == NO_ITEM_TYPE) mod = 0;
+        type = &kept, item_types_kept++;
+    }
+    build_item_original(item, type, seed, mod, blueprint, parts, slots, level);
+}
+
+inline bool guard_item_types(uintptr_t base) {
+    if (build_item_original) return true;
+    auto hits = find_code(base, BUILD_ITEM_CODE, 2);
+    if (hits.size() == 1) build_item_original = (BuildItemFn)detour(hits[0], BUILD_ITEM_PROLOGUE, sizeof BUILD_ITEM_PROLOGUE, (const void*)&build_item_hook);
+    return build_item_original != nullptr;
 }
 
 const int SLOT_CRAFTING_SLOTS = 422, DESC_CRAFTING_SLOTS = 0x2c4;

@@ -294,8 +294,9 @@ inline void apply_spit_colors(void (*log)(const char*, ...)) {
     if (!manager || rdv<uintptr_t>(manager) != fx.manager_vtable) return;
     uint32_t counts[FX_CLASS_COUNT];
     for (int i = 0; i < FX_CLASS_COUNT; i++) counts[i] = rdv<uint32_t>(manager + FX_CLASSES[i].map + FX_MAP_COUNT);
-    bool changed = manager != fx.manager || memcmp(counts, fx.counts, sizeof counts);
-    if (changed && GetTickCount() - fx.built_at >= FX_REBUILD_MS) {
+    if (manager != fx.manager || memcmp(counts, fx.counts, sizeof counts)) {
+        fx.tracks.clear(), fx.manager = 0;
+        if (GetTickCount() - fx.built_at < FX_REBUILD_MS) return;
         fx.manager = manager, fx.built_at = GetTickCount();
         memcpy(fx.counts, counts, sizeof counts);
         fx_rebuild();

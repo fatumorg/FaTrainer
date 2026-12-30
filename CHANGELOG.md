@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b37
+
+Lobby Update
+
+- Fixed: the game could crash while a map and your save loaded, when a crafted weapon lost its type. The weapon now keeps its type.
+- Fixed: the hunter spit colors could write into memory the game had already freed while another map loaded.
+- This is a beta build. Both fixes were checked by the self test only, not in a running game.
+
 ## 3.0 b36
 
 Lobby Update
