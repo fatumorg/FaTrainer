@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b40
+
+Lobby Update
+
+- Fixed: your own legend level pictures are now really centered in the hexagon next to the health bar. The game itself places that icon too low, so the icon is moved instead of the picture, and it is back at its full size.
+- Fixed: the hidden level number showed up again after loading into a game, until the option was turned off and on. The game's fade-in animation brought it back.
+- This is a beta build. Both fixes were checked by the self test and against the game's files, not in a running game.
+
 ## 3.0 b39
 
 Lobby Update

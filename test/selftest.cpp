@@ -91,6 +91,7 @@ struct FakeElement {
     std::vector<FakeElement*> children;
     float alpha = 1, written_alpha = -1, opacity = 1;
     bool visible = true;
+    float place[3] = {14, 16, 0};
 };
 static int dead_writes = 0;
 static FakeElement* as_element(uintptr_t e) { return (FakeElement*)e; }
@@ -116,6 +117,9 @@ static void __fastcall fake_set_opacity(uintptr_t e, float v) {
     else as_element(e)->opacity = v;
 }
 static bool __fastcall fake_shown(uintptr_t e) { return as_element(e)->visible; }
+static void __fastcall fake_set_visible(uintptr_t e, bool v) { as_element(e)->visible = v; }
+static float* __fastcall fake_get_place(uintptr_t e, float* out) { memcpy(out, as_element(e)->place, 12); return out; }
+static void __fastcall fake_set_place(uintptr_t e, const float* place) { memcpy(as_element(e)->place, place, 12); }
 
 static std::list<std::wstring> fake_text_storage;
 static std::map<std::string, visuals::TextEntry> fake_text_entries;
@@ -2448,7 +2452,7 @@ int main(int argc, char** argv) {
         auto saved_ui = visuals::ui;
         auto saved_cfg = config::cfg;
         visuals::ui = {fake_children_count, fake_child, fake_get_color, fake_set_color, fake_get_color, fake_set_text_color, fake_name_of, fake_kind_of,
-                       fake_vtable_of, fake_text_alpha, fake_get_opacity, fake_set_opacity, fake_shown};
+                       fake_vtable_of, fake_text_alpha, fake_get_opacity, fake_set_opacity, fake_shown, fake_shown, fake_set_visible, fake_get_place, fake_set_place};
         CHECK(!visuals::hud_found());
         visuals::find_hud((uintptr_t)&root);
         CHECK(visuals::hud_found() && visuals::hud_elements() == 7 && !visuals::game_crosshair_shown());
@@ -2562,13 +2566,30 @@ int main(int argc, char** argv) {
             visuals::apply_hud();
             CHECK(weapon.opacity == 1 && wheel.opacity == 0.2f && level.opacity == 1 && number.opacity == 0 && other.opacity == 1);
             fake_set_opacity((uintptr_t)&weapon, 0.4f), fake_set_opacity((uintptr_t)&number, 1);
-            CHECK(weapon.opacity == 1 && number.opacity == 0);
+            CHECK(weapon.opacity == 1 && number.opacity == 0 && !number.visible && other.visible);
+            number.opacity = 1, number.visible = true, weapon.opacity = 0.4f;
+            visuals::apply_hud();
+            CHECK(weapon.opacity == 1 && number.opacity == 0 && !number.visible);
             config::cfg.hud_parts["weapon"].hidden = true;
             visuals::apply_hud();
             CHECK(weapon.opacity == 0);
             config::cfg.hud_parts.clear(), config::cfg.hud_keep = 0, config::cfg.hide_level_number = false;
             visuals::apply_hud();
-            CHECK(weapon.opacity == 0.4f && number.opacity == 1 && visuals::forced_engines.empty());
+            CHECK(weapon.opacity == 0.4f && number.opacity == 1 && number.visible && visuals::forced_engines.empty());
+            visuals::forget_hud();
+            FakeElement icon{FAKE_VT, "I_Icon", visuals::UI_VIEW}, elsewhere{FAKE_VT, "I_Icon", visuals::UI_VIEW};
+            level.children = {&number, &icon}, wheel.children = {&other, &elsewhere};
+            visuals::find_hud((uintptr_t)&hud);
+            visuals::place_level_icon(true), visuals::place_level_icon(true);
+            CHECK(icon.place[0] == 14 && icon.place[1] == 14 && elsewhere.place[1] == 16);
+            visuals::place_level_icon(false), visuals::place_level_icon(false);
+            CHECK(icon.place[1] == 16);
+            visuals::place_level_icon(true), visuals::forget_hud();
+            CHECK(icon.place[1] == 16);
+            icon.place[1] = 30;
+            visuals::find_hud((uintptr_t)&hud);
+            visuals::place_level_icon(true);
+            CHECK(icon.place[1] == 30);
             visuals::forget_hud();
         }
         visuals::opacity_original = saved_opacity;
@@ -3159,13 +3180,7 @@ int main(int argc, char** argv) {
         customs.clear();
         load_customs();
         CHECK(customs.count("selftest_icon") && customs["selftest_icon"].image.px == half.px && customs["selftest_icon"].image.w == 2);
-        CHECK(uses_big_emblem("legend_emblem_small_99") && !uses_big_emblem("legend_emblem_99") && !uses_big_emblem("selftest_icon"));
-        for (int side : {28, 56}) {
-            Image raised = centred_in_hexagon(Image(250, 250, 0xffffffff), side, side);
-            int edge = side / 14;
-            CHECK(raised.w == side && raised.h == side && raised.at(edge, 0) >> 24 == 255 && raised.at(side - edge - 1, side - 2 * edge - 1) >> 24 == 255);
-            CHECK(!raised.at(edge - 1, 0) && !raised.at(side - edge, 0) && !raised.at(side / 2, side - 2 * edge));
-        }
+        CHECK(has_level_picture());
         CHECK(custom_for("legend_emblem_small_99") && custom_for("legend_emblem_small_99") == custom_for("legend_emblem_99") && !custom_for("legend_emblem_small_98"));
         std::ofstream(png_path("selftest_broken")) << "not a picture";
         load_customs();

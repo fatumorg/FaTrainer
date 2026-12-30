@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "color.h"
 #include "config.h"
@@ -195,6 +196,8 @@ struct Ui {
     bool(__fastcall* shown)(uintptr_t element) = nullptr;
     bool(__fastcall* visible)(uintptr_t element) = nullptr;
     void(__fastcall* set_visible)(uintptr_t element, bool visible) = nullptr;
+    float*(__fastcall* get_place)(uintptr_t element, float* out) = nullptr;
+    void(__fastcall* set_place)(uintptr_t element, const float* place) = nullptr;
 };
 
 inline Ui ui;
@@ -254,6 +257,7 @@ struct HudRoot {
     int part;
     uintptr_t engine = 0;
     float forced = NAN;
+    bool made_invisible = false;
 };
 
 const int UI_ENGINE_OBJECT = 0x18, ENGINE_NAME = 0x8, NAME_LIMIT = 64, TEXT_COLOR = 0x384, TEXT_FLAGS = 0x403;
@@ -264,7 +268,8 @@ inline std::vector<HudNode> hud_nodes;
 inline std::vector<HudRoot> hud_roots;
 inline std::unordered_map<uintptr_t, size_t> hud_known, hud_engines;
 inline std::unordered_map<uintptr_t, size_t> hud_known_roots;
-inline uintptr_t hud_root = 0;
+inline uintptr_t hud_root = 0, level_icon = 0, level_icon_vtable = 0;
+inline bool own_level_pictures = false;
 inline std::mutex hud_mx;
 inline thread_local bool trainer_writing = false;
 
@@ -330,6 +335,7 @@ inline void walk_hud(uintptr_t element, int part, int depth) {
         int named = part_named(name), p = named >= 0 ? named : part;
         if (named >= 0) add_root(c, named);
         else if (level_number(name, part)) add_root(c, LEVEL_NUMBER);
+        else if (name == "I_Icon" && is_part(part, "level")) level_icon = c, level_icon_vtable = ui.vtable_of(c);
         auto known = hud_known.find(c);
         if (known == hud_known.end() || !node_alive(hud_nodes[known->second])) {
             uintptr_t at = 0;
@@ -397,11 +403,27 @@ inline void release_opacity(HudRoot& r) {
         if (it != forced_engines.end()) game_opacity = it->second.game, forced_engines.erase(it);
     }
     r.forced = NAN;
-    if (ui.set_opacity && ui.vtable_of(r.element) == r.vtable && rdv<uintptr_t>(r.element + UI_ENGINE_OBJECT) == r.engine && ui_alive(r.element)) ui.set_opacity(r.element, game_opacity);
+    bool show_again = std::exchange(r.made_invisible, false);
+    if (!ui.set_opacity || ui.vtable_of(r.element) != r.vtable || rdv<uintptr_t>(r.element + UI_ENGINE_OBJECT) != r.engine || !ui_alive(r.element)) return;
+    ui.set_opacity(r.element, game_opacity);
+    if (show_again) ui.set_visible(r.element, true);
+}
+
+inline void place_level_icon(bool centered) {
+    const float GAME_X = 14, GAME_Y = 16, NEAR_ENOUGH = 0.02f;
+    if (!level_icon || !ui.get_place || !ui.set_place || ui.vtable_of(level_icon) != level_icon_vtable || !ui_alive(level_icon)) return;
+    float place[3];
+    ui.get_place(level_icon, place);
+    float middle = place[0], low = place[0] * GAME_Y / GAME_X, from = centered ? low : middle, to = centered ? middle : low;
+    if (place[0] <= 0 || fabsf(place[1] - from) > place[0] * NEAR_ENOUGH) return;
+    place[1] = to;
+    ui.set_place(level_icon, place);
 }
 
 inline void forget_hud() {
     std::lock_guard<std::mutex> l(hud_mx);
+    place_level_icon(false);
+    level_icon = 0;
     for (auto& n : hud_nodes)
         if (n.wrote && node_alive(n)) write_color(n, n.original);
     for (auto& r : hud_roots)
@@ -448,7 +470,18 @@ inline void force_opacity() {
         bool alive = ui.vtable_of(r.element) == r.vtable && ui_alive(r.element);
         uintptr_t engine = alive ? rdv<uintptr_t>(r.element + UI_ENGINE_OBJECT) : 0;
         float want = !engine ? NAN : part_hidden(r.part) ? 0.0f : part_kept(r.part) ? 1.0f : NAN;
-        if (engine == r.engine && (want == r.forced || (std::isnan(want) && std::isnan(r.forced)))) continue;
+        if (r.part == LEVEL_NUMBER && want == 0 && ui.visible && ui.set_visible && ui.visible(r.element)) ui.set_visible(r.element, false), r.made_invisible = true;
+        if (engine == r.engine && std::isnan(want) && std::isnan(r.forced)) continue;
+        if (engine == r.engine && want == r.forced) {
+            float now = ui.get_opacity(r.element);
+            if (now == want) continue;
+            {
+                std::lock_guard<std::mutex> l(hidden_mx);
+                forced_engines[engine].game = now;
+            }
+            opacity_original(engine, want);
+            continue;
+        }
         if (!std::isnan(r.forced)) release_opacity(r);
         r.engine = engine;
         if (std::isnan(want)) continue;
@@ -859,6 +892,8 @@ inline bool locate_engine(HMODULE engine) {
     ui.shown = (decltype(ui.shown))get("?IsActuallyVisible@IUIElement@@QEBA_NXZ");
     ui.visible = (decltype(ui.visible))get("?IsVisible@IUIElement@@QEBA_NXZ");
     ui.set_visible = (decltype(ui.set_visible))get("?SetVisible@IUIElement@@QEAAX_N@Z");
+    ui.get_place = (decltype(ui.get_place))get("?GetRelativePos@IUIElement@@QEBA?AVvec3@@XZ");
+    ui.set_place = (decltype(ui.set_place))get("?SetRelativePos@IUIElement@@QEAAXAEBVvec3@@@Z");
     ui.name_of = engine_name_of, ui.kind_of = engine_kind_of, ui.vtable_of = engine_vtable_of, ui.text_alpha = engine_text_alpha;
     set_raw_text = (decltype(set_raw_text))get("?SetText@IUIText@@UEAAXAEBV?$string_base@D@ttl@@@Z");
     list_objects = (decltype(list_objects))get("?FindAllGuiObjects@IUIManager@@SA_NAEAV?$vectorm@$0EN@PEAVIObject@gui@@@ttl@@PEBVCRTTI@@@Z");
@@ -1006,7 +1041,11 @@ inline void keep_hud(void (*log)(const char*, ...)) {
     const DWORD LOOK_MS = 250, RECHECK_MS = 1000;
     static bool was_on = false;
     static DWORD walked_at = 0, looked_at = 0;
-    bool colors = hud_colors_on(), on = colors || colored_texts() || config::cfg.crosshair.on || config::cfg.rope.on;
+    bool colors = hud_colors_on(), on = colors || own_level_pictures || colored_texts() || config::cfg.crosshair.on || config::cfg.rope.on;
+    if (!own_level_pictures) {
+        std::lock_guard<std::mutex> l(hud_mx);
+        place_level_icon(false);
+    }
     if ((!on && !was_on) || !ui.children_count) return;
     if (GetTickCount() - looked_at > (hud_root ? RECHECK_MS : LOOK_MS) || (hud_root && rdv<uintptr_t>(hud_root) != hud_root_vtable)) {
         uintptr_t root = 0;
@@ -1023,6 +1062,7 @@ inline void keep_hud(void (*log)(const char*, ...)) {
     if (hud_root && GetTickCount() - walked_at > HUD_REWALK_MS) walked_at = GetTickCount(), walk_hud(hud_root, -1, 0);
     find_menu_numbers();
     if (colors || was_on) apply_hud();
+    if (own_level_pictures) place_level_icon(true);
     was_on = colors;
 }
 
