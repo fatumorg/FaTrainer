@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0 b47
+
+Lobby Update
+
+- Fixed: your own maximum health could not be read since b46, so "Health out of 100", setting your health and topping it up to the full value did not work.
+- New: when the game refuses to throw the grappling hook, the reason is written to fatrainer.log.
+- This is a beta build. Everything was checked by the self test and against the game's files, not in a running game.
+
 ## 3.0 b46
 
 Lobby Update

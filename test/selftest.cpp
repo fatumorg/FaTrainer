@@ -1499,15 +1499,24 @@ int main(int argc, char** argv) {
         static uintptr_t shared;
         cheats::LevelData fake{(uintptr_t)&shared, 0xe58, 0xd0};
         uintptr_t b = (uintptr_t)body, filled = (uintptr_t)data;
-        CHECK(!cheats::level_data_ready(b, fake));
+        CHECK(!cheats::level_data_ready(b, fake, true) && !cheats::level_data_ready(b, fake, false));
         *(uintptr_t*)(body + 0xe58) = filled;
-        CHECK(!cheats::level_data_ready(b, fake));
+        CHECK(!cheats::level_data_ready(b, fake, true));
         *(uintptr_t*)(data + 0xd0) = 0x1234;
-        CHECK(cheats::level_data_ready(b, fake) && !cheats::level_data_ready(b, {}));
-        body[0x50] = 1;
-        CHECK(!cheats::level_data_ready(b, fake));
+        CHECK(cheats::level_data_ready(b, fake, true) && !cheats::level_data_ready(b, {}, true) && !cheats::level_data_ready(b, fake, false));
+        *(uintptr_t*)(body + 0xe58) = 0;
         shared = filled;
-        CHECK(cheats::level_data_ready(b, fake));
+        CHECK(cheats::level_data_ready(b, fake, false) && !cheats::level_data_ready(b, fake, true));
+        CHECK(cheats::own_level_data(b));
+        body[0x50] = 1;
+        CHECK(!cheats::own_level_data(b));
+        {
+            auto press = game::find_code(game::g.base, cheats::ROPE_PRESS_CODE, 2);
+            CHECK(press.size() == 1 && press[0] == game::g.base + 0xbde070);
+            const uintptr_t targets[] = {0xbde1e0, 0xd75df0, 0xd759c0, 0xdd3500};
+            for (int i = 0; i < 4; i++) CHECK(game::rip_target(press[0] + cheats::ROPE_PRESS_CALLS[i], 1, 5) == game::g.base + targets[i]);
+            CHECK(cheats::rope_report(b).rfind("state 0", 0) == 0 && !cheats::is_rope(0));
+        }
         CHECK(pvp::revive_body == game::g.base + 0xbad5c0);
         {
             auto* code = (uint8_t*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);

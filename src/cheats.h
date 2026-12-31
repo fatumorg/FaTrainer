@@ -544,7 +544,7 @@ inline void hook_health(bool god, float divisor) {
 
 struct LevelData { uintptr_t shared = 0; int own = -1, params = -1; };
 const uint8_t LEVEL_DATA_PICK[] = {0x84, 0xC0, 0x74, 0x07, 0x48, 0x8B, 0x8F};
-const int LEVEL_DATA_CODE = 0xA0, OWN_LEVEL_DATA_ONLY = 0x50;
+const int LEVEL_DATA_CODE = 0xA0, SHARES_LEVEL_DATA = 0x50, SLOT_OWN_LEVEL_DATA = 313;
 
 inline LevelData level_data_of(uintptr_t fn) {
     uint8_t b[LEVEL_DATA_CODE];
@@ -558,14 +558,19 @@ inline LevelData level_data_of(uintptr_t fn) {
     return {};
 }
 
-inline bool level_data_ready(uintptr_t p, const LevelData& d) {
-    auto filled = [&](uintptr_t at) { return rdv<uintptr_t>(rdv<uintptr_t>(at) + d.params) != 0; };
-    return d.shared && d.own > 0 && d.params > 0 && filled(p + d.own) && (!rdv<uint8_t>(p + OWN_LEVEL_DATA_ONLY) || filled(d.shared));
+inline bool level_data_ready(uintptr_t p, const LevelData& d, bool own) {
+    return d.shared && d.own > 0 && d.params > 0 && rdv<uintptr_t>(rdv<uintptr_t>(own ? p + d.own : d.shared) + d.params) != 0;
+}
+
+inline bool own_level_data(uintptr_t p) {
+    if (!rdv<uint8_t>(p + SHARES_LEVEL_DATA)) return true;
+    auto fn = (bool(__fastcall*)(uintptr_t))slot(p, SLOT_OWN_LEVEL_DATA);
+    return in_game_module((uintptr_t)fn) && fn(p);
 }
 
 inline float max_health_of(uintptr_t p) {
     auto fn = (float(__fastcall*)(uintptr_t, int))slot(p, SLOT_MAX_HEALTH);
-    return in_game_module((uintptr_t)fn) && level_data_ready(p, level_data_of((uintptr_t)fn)) ? fn(p, -1) : NAN;
+    return in_game_module((uintptr_t)fn) && level_data_ready(p, level_data_of((uintptr_t)fn), own_level_data(p)) ? fn(p, -1) : NAN;
 }
 
 inline float max_health() { return alive(player) ? max_health_of(player) : NAN; }
@@ -917,6 +922,77 @@ inline void keep_melee_reach() {
 }
 
 const size_t THROW_CONTROLLER = 0xc28, THROW_STATE = 0x38, THROW_PHASE_TIMES = 0x50;
+const char ROPE_PRESS_CODE[] = "48 89 5C 24 10 57 48 83 EC 20 48 8B D9 E8 ? ? ? ? 48 8B F8 48 85 C0 74 ? 48 8D 48 58";
+const int ROPE_PRESS_CALLS[] = {0x34, 0x8F, 0x9F, 0x14F};
+const size_t ROPE_CONTROLLER = 0xc80, CONTROLLER_ACTIVE = 0x10, PLAYER_STATE = 0xcfc;
+const int ROPE_LOG_LIMIT = 200, ITEM_ROPE = 0x2f, SLOT_ITEM_TYPE = 56;
+using RopeCheckFn = bool(__fastcall*)(uintptr_t);
+using RopeLaunchFn = void(__fastcall*)(uintptr_t);
+using RopeThrowFn = bool(__fastcall*)(uintptr_t, uintptr_t);
+inline RopeCheckFn rope_allowed_original = nullptr, rope_ready_original = nullptr;
+inline RopeLaunchFn rope_launch_original = nullptr;
+inline RopeThrowFn rope_throw_original = nullptr;
+
+inline std::string rope_report(uintptr_t p) {
+    auto at = [&](size_t controller) { return rdv<uintptr_t>(p + controller); };
+    auto active = [&](size_t controller) { return rdv<uint8_t>(at(controller) + CONTROLLER_ACTIVE); };
+    uintptr_t rope = at(ROPE_CONTROLLER), fitness = at(STAMINA_OBJECTS[1]);
+    char b[320];
+    snprintf(b, sizeof b,
+             "state %d (before %d), rope %.2f%s hanging %d busy %d, fitness %.2f/%.2f locked %d, cooldown %.2f, "
+             "active bc0 %d bc8 %d c48 %d c60 %d (%d, %d) c70 %d, c88 %d, cc8 %d",
+             rdv<int>(p + PLAYER_STATE, -1), rdv<int>(p + PLAYER_STATE + 4, -1), rdv<float>(rope + ROPE_ENERGY, NAN), rdv<uint8_t>(rope + ROPE_DEPLETED) ? " depleted" : "",
+             rdv<uint8_t>(rope + CONTROLLER_ACTIVE), rdv<uint8_t>(rope + 0xc3), rdv<float>(fitness + STAMINA_CURRENT, NAN), rdv<float>(fitness + STAMINA_FULL, NAN),
+             rdv<uint8_t>(fitness + 0x20), rdv<float>(at(0x1380) + 0x74, NAN), active(0xbc0), active(0xbc8), active(0xc48), active(0xc60), rdv<uint8_t>(at(0xc60) + 0x504),
+             rdv<int>(at(0xc60) + 0x1fc, -1), active(0xc70), rdv<int>(at(0xc88) + 0x288, -1), rdv<int>(at(0xcc8) + 0x68, -1));
+    return b;
+}
+
+inline bool is_rope(uintptr_t item) {
+    auto fn = item ? (int(__fastcall*)(uintptr_t))slot(item + 0x58, SLOT_ITEM_TYPE) : nullptr;
+    return in_game_module((uintptr_t)fn) && fn(item + 0x58) == ITEM_ROPE;
+}
+
+inline void rope_refused(const char* step) {
+    static int lines = 0;
+    if (player && rdv<uintptr_t>(player) == g.vt_player && lines++ < ROPE_LOG_LIMIT) logf_hook("rope: refused at %s, %s", step, rope_report(player).c_str());
+}
+
+inline bool __fastcall rope_allowed_hook(uintptr_t p) {
+    bool ok = rope_allowed_original(p);
+    if (!ok && p == player) rope_refused("the first check");
+    return ok;
+}
+
+inline bool __fastcall rope_ready_hook(uintptr_t rope) {
+    bool ok = rope_ready_original(rope);
+    if (!ok && rope == rdv<uintptr_t>(player + ROPE_CONTROLLER)) rope_refused("the ready check");
+    return ok;
+}
+
+inline void __fastcall rope_launch_hook(uintptr_t rope) {
+    rope_launch_original(rope);
+    if (rope == rdv<uintptr_t>(player + ROPE_CONTROLLER) && !rdv<uint8_t>(rope + CONTROLLER_ACTIVE)) rope_refused("the start");
+}
+
+inline bool __fastcall rope_throw_hook(uintptr_t thrower, uintptr_t item) {
+    bool ok = rope_throw_original(thrower, item);
+    if (!ok && is_rope(item) && thrower == rdv<uintptr_t>(player + THROW_CONTROLLER)) rope_refused("the throw");
+    return ok;
+}
+
+inline bool install_rope_log(uintptr_t module) {
+    auto hits = game::find_code(module, ROPE_PRESS_CODE, 2);
+    if (hits.size() != 1) return false;
+    for (int at : ROPE_PRESS_CALLS)
+        if (rdv<uint8_t>(hits[0] + at) != 0xE8) return false;
+    rope_allowed_original = (RopeCheckFn)game::redirect_call(hits[0] + ROPE_PRESS_CALLS[0], (const void*)&rope_allowed_hook);
+    rope_ready_original = (RopeCheckFn)game::redirect_call(hits[0] + ROPE_PRESS_CALLS[1], (const void*)&rope_ready_hook);
+    rope_launch_original = (RopeLaunchFn)game::redirect_call(hits[0] + ROPE_PRESS_CALLS[2], (const void*)&rope_launch_hook);
+    rope_throw_original = (RopeThrowFn)game::redirect_call(hits[0] + ROPE_PRESS_CALLS[3], (const void*)&rope_throw_hook);
+    return rope_allowed_original && rope_ready_original && rope_launch_original && rope_throw_original;
+}
+
 const int THROW_PHASE_COUNT = 6, THROW_IDLE = 0;
 inline const char* const UV_FLARES[] = {"Throwable_Btz_Flare", "Throwable_ZaidFlare"};
 
