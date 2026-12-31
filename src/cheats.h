@@ -2696,7 +2696,7 @@ inline void track_players() {
 
 const float DODGE_SCAN_RADIUS = 40, DODGE_MIN_SPEED = 8, DODGE_HIT_RADIUS = 1.2f, DODGE_HORIZON = 1.2f, DODGE_STEP = 0.01f;
 const float GRAVITY = 9.81f, BODY_HEIGHT = 1.7f, MAX_OWN_SPEED = 30, MIN_DODGE_SCORE = 0.3f;
-const double VELOCITY_WINDOW = 0.12, MIN_VELOCITY_SPAN = 0.03, DODGE_GAP = 0.25, STALE_DODGE = 0.3;
+const double VELOCITY_WINDOW = 0.12, MIN_VELOCITY_SPAN = 0.03, DODGE_GAP = 0.25, STALE_DODGE = 0.3, SPIT_SEARCH_EVERY = 0.015;
 const double REACTION_MIN = 0.20, REACTION_SPREAD = 0.15, LEAST_MOVE_TIME = 0.08;
 const DWORD HOLD_MIN_MS = 220, HOLD_SPREAD_MS = 160;
 const BYTE KEY_FORWARD = DIK_W, KEY_BACK = DIK_S, KEY_LEFT = DIK_A, KEY_RIGHT = DIK_D;
@@ -2929,6 +2929,9 @@ inline void dodge_spits(bool lock, bool instant) {
 
     run_pending_dodge(now);
 
+    static double searched_at = 0;
+    if (now - searched_at < SPIT_SEARCH_EVERY) return;
+    searched_at = now;
     nearby.size = 0;
     find_in_radius(level, &nearby, &eye, DODGE_SCAN_RADIUS, 0, false, nullptr);
     std::set<uintptr_t> present;

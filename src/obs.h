@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include "game.h"
 #include "imgui.h"
@@ -13,13 +14,22 @@ enum State { OFF, STARTING, HIDDEN, EXCLUSIVE, UNSUPPORTED };
 inline std::atomic<int> state{OFF};
 
 const DWORD NOT_IN_RECORDINGS = 0x11;
-const int SLOTS = 3;
+const DWORD REDRAW_EVERY_MS = 16;
 
-struct Slot { ID3D11Texture2D* copy = nullptr; RECT area{}; bool busy = false; };
+enum Stage { FREE, DRAWING, MAPPED, TAKEN };
+struct Copy {
+    ID3D11Texture2D* texture = nullptr;
+    RECT area{};
+    bool empty = true;
+    const uint8_t* bits = nullptr;
+    UINT pitch = 0;
+    std::atomic<int> stage{FREE};
+};
 inline ID3D11Texture2D* canvas = nullptr;
 inline ID3D11RenderTargetView* canvas_view = nullptr;
-inline Slot slots[SLOTS];
-inline int oldest = 0;
+inline Copy copy;
+inline size_t drawn_look = 0;
+inline DWORD drawn_at = 0;
 inline RECT drawn{};
 inline SIZE side{};
 
@@ -62,6 +72,31 @@ inline RECT fit_to(ImDrawData* data, SIZE to) {
     return has_area(r) ? r : RECT{};
 }
 
+inline size_t look_of(const ImDrawData* data) {
+    size_t h = 1;
+    auto add = [&](const void* p, size_t n) { h = h * 31 + std::hash<std::string_view>{}({(const char*)p, n}); };
+    if (!data) return 0;
+    add(&data->DisplaySize, sizeof data->DisplaySize);
+    for (const ImDrawList* list : data->CmdLists) {
+        add(list->VtxBuffer.Data, list->VtxBuffer.size_in_bytes());
+        add(list->IdxBuffer.Data, list->IdxBuffer.size_in_bytes());
+        for (const ImDrawCmd& c : list->CmdBuffer) {
+            ImTextureID texture = c.GetTexID();
+            add(&c.ClipRect, sizeof c.ClipRect), add(&texture, sizeof texture), add(&c.ElemCount, sizeof c.ElemCount);
+        }
+    }
+    return h ? h : 1;
+}
+
+inline void take_copy() {
+    if (copy.stage != MAPPED) return;
+    const RECT& a = copy.area;
+    for (LONG y = a.top; y < a.bottom; y++)
+        memcpy(pixels + (size_t)y * picture_side.cx + a.left, copy.bits + (size_t)y * copy.pitch + a.left * 4, (a.right - a.left) * 4);
+    stale = joined(stale, a), empty_picture = copy.empty;
+    copy.stage = TAKEN;
+}
+
 inline void window_thread() {
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW;
@@ -85,6 +120,7 @@ inline void window_thread() {
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
         HWND game = game_window;
         std::lock_guard<std::mutex> l(mx);
+        take_copy();
         bool wanted = state == HIDDEN && !empty_picture && GetForegroundWindow() == game;
         POINT corner{0, 0};
         ClientToScreen(game, &corner);
@@ -123,16 +159,15 @@ inline bool apart(IDXGISwapChain* sc, HWND game, bool on) {
 
 inline bool resize(ID3D11Device* dev, SIZE to) {
     if (canvas_view && to.cx == side.cx && to.cy == side.cy) return true;
-    drop(canvas_view), drop(canvas);
-    for (auto& s : slots) drop(s.copy), s = {};
-    oldest = 0, drawn = {}, side = to;
+    std::lock_guard<std::mutex> l(mx);
+    drop(canvas_view), drop(canvas), drop(copy.texture);
+    copy.stage = FREE, drawn = {}, drawn_look = 0, side = to;
     D3D11_TEXTURE2D_DESC d{};
     d.Width = to.cx, d.Height = to.cy, d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
     d.Format = DXGI_FORMAT_B8G8R8A8_UNORM, d.BindFlags = D3D11_BIND_RENDER_TARGET;
     bool ok = SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &canvas)) && SUCCEEDED(dev->CreateRenderTargetView(canvas, nullptr, &canvas_view));
     d.Usage = D3D11_USAGE_STAGING, d.BindFlags = 0, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    for (auto& s : slots) ok = ok && SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &s.copy));
-    std::lock_guard<std::mutex> l(mx);
+    ok = ok && SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &copy.texture));
     if (picture_dc) DeleteDC(picture_dc);
     if (picture) DeleteObject(picture);
     BITMAPINFO info{};
@@ -147,32 +182,23 @@ inline bool resize(ID3D11Device* dev, SIZE to) {
 }
 
 inline void collect(ID3D11DeviceContext* ctx) {
-    std::unique_lock<std::mutex> l(mx, std::try_to_lock);
-    if (!l) return;
-    for (int i = 0; i < SLOTS && slots[oldest].busy; i++) {
-        Slot& s = slots[oldest];
-        D3D11_MAPPED_SUBRESOURCE m;
-        HRESULT hr = ctx->Map(s.copy, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
-        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;
-        s.busy = false, oldest = (oldest + 1) % SLOTS;
-        if (FAILED(hr)) continue;
-        for (LONG y = s.area.top; y < s.area.bottom; y++)
-            memcpy(pixels + (size_t)y * picture_side.cx + s.area.left, (uint8_t*)m.pData + (size_t)y * m.RowPitch + s.area.left * 4, (s.area.right - s.area.left) * 4);
-        ctx->Unmap(s.copy, 0);
-        stale = joined(stale, s.area), empty_picture = !has_area(drawn) && !slots[oldest].busy;
-        SetEvent(changed);
-    }
+    if (copy.stage == TAKEN) ctx->Unmap(copy.texture, 0), copy.stage = FREE;
+    if (copy.stage != DRAWING) return;
+    D3D11_MAPPED_SUBRESOURCE m;
+    HRESULT hr = ctx->Map(copy.texture, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;
+    if (FAILED(hr)) return drawn_look = 0, void(copy.stage = FREE);
+    copy.bits = (const uint8_t*)m.pData, copy.pitch = m.RowPitch, copy.stage = MAPPED;
+    SetEvent(changed);
 }
 
 inline void draw(ID3D11Device* dev, ID3D11DeviceContext* ctx, ImDrawData* data, void (*render)(ImDrawData*)) {
     RECT client{};
     if (state != HIDDEN || !GetClientRect(game_window, &client) || !has_area(client) || !resize(dev, {client.right, client.bottom})) return;
     collect(ctx);
-    if (!data && !has_area(drawn)) return;
-    Slot* free = nullptr;
-    for (int i = 0; i < SLOTS && !free; i++)
-        if (Slot& s = slots[(oldest + i) % SLOTS]; !s.busy) free = &s;
-    if (!free) return;
+    size_t look = look_of(data);
+    if (copy.stage != FREE || look == drawn_look || GetTickCount() - drawn_at < REDRAW_EVERY_MS) return;
+    drawn_look = look, drawn_at = GetTickCount();
     ID3D11RenderTargetView* before = nullptr;
     ID3D11DepthStencilView* depth = nullptr;
     ctx->OMGetRenderTargets(1, &before, &depth);
@@ -184,11 +210,11 @@ inline void draw(ID3D11Device* dev, ID3D11DeviceContext* ctx, ImDrawData* data, 
         ctx->OMSetRenderTargets(1, &canvas_view, nullptr);
         render(data);
     }
-    free->area = joined(drawn, now), drawn = now;
-    if (has_area(free->area)) {
-        D3D11_BOX box{(UINT)free->area.left, (UINT)free->area.top, 0, (UINT)free->area.right, (UINT)free->area.bottom, 1};
-        ctx->CopySubresourceRegion(free->copy, 0, box.left, box.top, 0, canvas, 0, &box);
-        free->busy = true;
+    copy.area = joined(drawn, now), copy.empty = !has_area(now), drawn = now;
+    if (has_area(copy.area)) {
+        D3D11_BOX box{(UINT)copy.area.left, (UINT)copy.area.top, 0, (UINT)copy.area.right, (UINT)copy.area.bottom, 1};
+        ctx->CopySubresourceRegion(copy.texture, 0, box.left, box.top, 0, canvas, 0, &box);
+        copy.stage = DRAWING;
     }
     ctx->OMSetRenderTargets(1, &before, depth);
     drop(before), drop(depth);

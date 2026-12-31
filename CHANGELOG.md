@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0 b48
+
+Lobby Update
+
+- Fixed: with OBS Spoof on, the FOV circle, ESP, the menu and everything else the trainer draws cost a lot of FPS. The picture was sent to the screen again on every frame, even when nothing on it had changed. Now it is only sent when it changes, at most 60 times a second.
+- Changed: Evade spits looks for flying spit about 66 times a second instead of on every frame.
+- New: fatrainer.log notes FPS, the number of players and what the trainer costs per frame every 10 seconds, to find out why FPS drops when others join.
+- This is a beta build. The drawing was measured in a test window, the rest was checked by the self test, not in a running game.
+
 ## 3.0 b47
 
 Lobby Update

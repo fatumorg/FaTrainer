@@ -12,6 +12,7 @@
 #include "input.h"
 #include "menu.h"
 #include "crash.h"
+#include "pace.h"
 #if FATRAINER_DEV
 #include "probe.h"
 #endif
@@ -398,6 +399,8 @@ static void keep_crash_filter();
 static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (g_frames++ == 0) logf("first frame (thread %lu)", (unsigned long)GetCurrentThreadId());
     if (trainer_off()) return present_update_notice(sc, sync, flags);
+    pace::meter.begin(pace::now_ms());
+    auto lap = [](pace::Part p) { pace::meter.lap(p, pace::now_ms()); };
     static bool prev = false;
     bool key = (GetAsyncKeyState(config::cfg.menu_key) | GetAsyncKeyState(VK_F8)) & 0x8000;
     if (key && !prev) g_open = !g_open, g_just_opened = g_open;
@@ -412,6 +415,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
         keep_crash_filter();
         on_game_thread([] {
             tick_queued = false;
+            double tick_at = pace::now_ms();
 #if FATRAINER_VISUALS
             std::lock_guard<std::mutex> l(game::mx);
             visuals::install_var_hook(visuals::tools_global, false, nullptr);
@@ -425,6 +429,8 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
 #endif
             visuals::keep_texts();
             visuals::keep_text_rows();
+            pace::game_cpu = pace::thread_cpu_ms();
+            pace::tick_ms = std::max(pace::tick_ms.load(), pace::now_ms() - tick_at);
         });
     }
 #if FATRAINER_VISUALS
@@ -456,6 +462,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     poll_cheat_keys();
     poll_wheel();
     bool esp = config::cfg.esp.on;
+    lap(pace::CHEATS);
     const DWORD PLAYER_QUERY_EVERY = 1000;
     static DWORD last_query = 0;
     if (g_ready && GetTickCount() - last_query >= PLAYER_QUERY_EVERY) {
@@ -464,18 +471,25 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
         if (by_query != cheats::players_by_query.exchange(by_query)) logf("players: %s", by_query ? "found through the game's radius query" : "found through the heap scan");
     }
     if (g_ready && (esp || cheats::players_wanted())) cheats::track_players();
+    lap(pace::PLAYERS);
     if (g_ready && !g_open) pvp::auto_evade();
+    lap(pace::EVADE);
     if (g_ready && aim::wanted()) aim::track(!g_open);
+    lap(pace::AIM);
     if (g_ready) loadout::track(!g_open);
     if (g_ready) boomerang::track();
     if (g_ready) progress::auto_collect();
     if (g_ready) pvp::auto_kill();
+    lap(pace::CHEATS);
     if (g_ready) pvp::watch_players();
+    lap(pace::PLAYERS);
     if (g_ready) lobby::apply_pvp();
     if (g_ready) pvp::forget_dodged(cheats::local_object(), cheats::now_seconds());
     if (g_ready) dlc::pause_timers();
+    lap(pace::CHEATS);
     if (g_ready && !g_open && cheats::is_on("evade_spit"))
         cheats::dodge_spits(config::cfg.pvp.evade[config::EVADE_SPIT] == config::EVADE_LOCK, config::cfg.pvp.instant);
+    lap(pace::EVADE);
     if (g_ready && !g_open && cheats::is_on("auto_flare")) cheats::auto_flare();
     if (g_ready) cheats::speed_melee_anims();
 #if FATRAINER_DEV
@@ -484,6 +498,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
 #endif
 #endif
     poll_config_keys();
+    lap(pace::CHEATS);
     if (g_ready) {
         static bool tried = false;
         if (!tried) tried = true, logf("announce: %s", announce::install(FATRAINER_VERSION, FATRAINER_EDITION_KEY, logf) ? "ready" : "EOS lobby calls not found");
@@ -494,6 +509,7 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (int n = game::drops_repaired.exchange(0)) logf("items: %d dropped items came without a type the game knows, repaired", n);
     if (g_ready) visuals::keep_hud(logf);
     if (g_ready) textures::keep();
+    lap(pace::HUD);
     bool previewing = g_ready && menu::previewing();
     if (!g_open) menu::g_picking = false;
     bool picking = g_ready && menu::g_picking;
@@ -553,7 +569,15 @@ static HRESULT WINAPI hkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
         if (notice > 0) menu::draw_update_notice(g_outdated, notice, g_build == menu::NOTICE_UPDATE ? menu::NOTICE_OLDER : g_build.load());
         render_overlay(sc, apart, &recorded);
     }
-    return oPresent(sc, sync, flags);
+    lap(pace::DRAWING);
+    pace::meter.handed_over(pace::now_ms());
+    HRESULT result = oPresent(sc, sync, flags);
+#if FATRAINER_VISUALS
+    pace::finish(0, logf);
+#else
+    pace::finish(pace::meter.due(pace::now_ms()) ? cheats::logical_players().size() : 0, logf);
+#endif
+    return result;
 }
 
 static HRESULT WINAPI hkResize(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {

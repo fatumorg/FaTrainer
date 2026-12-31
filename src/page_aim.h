@@ -140,6 +140,6 @@ inline void draw_aim_circle(int weapon) {
     float m[16];
     if (weapon < 0 || !cheats::view_matrix(m)) return;
     ImVec2 screen = ImGui::GetIO().DisplaySize;
-    float r = aim::fov_radius(m, config::cfg.aim[weapon].fov, screen.y);
+    float r = std::round(aim::fov_radius(m, config::cfg.aim[weapon].fov, screen.y));
     if (r > 0) ImGui::GetBackgroundDrawList()->AddCircle({screen.x / 2, screen.y / 2}, r, C(T.accent, 0.7f), 96, 1.5f);
 }

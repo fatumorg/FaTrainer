@@ -6,6 +6,7 @@
 #include "visuals.h"
 #include "textures.h"
 #include "crash.h"
+#include "pace.h"
 #include "config.h"
 #include "fake.h"
 #include "input.h"
@@ -1518,6 +1519,15 @@ int main(int argc, char** argv) {
             CHECK(cheats::rope_report(b).rfind("state 0", 0) == 0 && !cheats::is_rope(0));
         }
         CHECK(pvp::revive_body == game::g.base + 0xbad5c0);
+        {
+            pace::Meter m;
+            for (int i = 0; i < 2000; i++) {
+                double at = 1000 + i * 5;
+                m.begin(at), m.lap(pace::EVADE, at + 1), m.lap(pace::DRAWING, at + 1.5), m.handed_over(at + 1.5), m.shown(at + 3.5);
+            }
+            CHECK(!m.due(10999) && m.due(11000));
+            CHECK(m.report(11000) == "200 fps, trainer 1.50 ms a frame (worst 1.5), present 2.00 ms, players 0.00, evade 1.00, aim 0.00, cheats 0.00, hud 0.00, drawing 0.50");
+        }
         {
             auto* code = (uint8_t*)VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
             const uint8_t before[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0xC1}, after[] = {0x48, 0x83, 0xC4, 0x28, 0xC3};
